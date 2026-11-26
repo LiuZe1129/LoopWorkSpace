@@ -38,7 +38,6 @@
 | 阶段 4：Agent Loop、预算、取消与恢复 | 已实现，本地自动化验收通过 | 181 个测试通过，1 个真实 Docker 冒烟测试跳过；多轮 ToolCall、原子预算、暂停/恢复、模型与 Sandbox 取消、Checkpoint 重启恢复、过期 Lease、不确定副作用和孤儿 Sandbox 扫描通过 |
 | 阶段 5：Validator、TaskResult 与 GraphFlow 接入 | 已实现，本地自动化验收通过 | 187 个测试通过，1 个真实 Docker 冒烟测试因当前机器无 Docker CLI 跳过；完成确定性 Validator、TaskResult/Evidence、GraphFlow Handler、Gate Sandbox 迁移、重试分类与运维 CLI |
 | 阶段 6：可观测性、Golden Cases 与发布门禁 | 已实现，本地自动化验收通过 | 194 个测试通过，1 个真实 Docker 冒烟测试因当前机器无 Docker CLI 跳过；完成脱敏 Timeline、Metrics、12 个 Golden Cases、评测运行/版本比较与 CI 发布门禁 |
-| 阶段 7：本地工程快照与生产闭环 | 已实现 MVP 基础链路 | RuntimeFactory、local_snapshot、ChangeSet 安全回写、真实 resume、租约心跳、异常 Guard、OS 文件锁与镜像追溯约束已接入 |
 
 阶段 0 已新增跨平台 CI 配置，但远端 CI 是否通过需要在代码推送后由 CI 环境确认。
 
@@ -698,22 +697,6 @@ flowchart TD
 - 敏感信息不会出现在普通日志和评测报告中。
 
 ---
-
-### 阶段 7：本地工程快照与生产执行闭环
-
-目标：不要求任务工程存在固定 Git commit，直接以任务启动时的本地现有代码为输入，形成“只读快照 → Sandbox 副本 → 确定性验收 → 冲突检测 → 原子回写”的单向开发闭环。
-
-| 七个 P0 缺口 | 系统位置 | 执行流程环节 | 已实施方案 | 关键证据 |
-|---|---|---|---|---|
-| 正式 GraphFlow 未注入 Handler | Composition Root | `GraphFlow execute → Harness` | 新增 `RuntimeFactory`，正式 `execute` 强制装配真实 Handler；缺凭据或 Agent 绑定时 fail-closed | `harness/runtime_factory.py`、`scheduler/main.py` |
-| 没有任务源码装载 | Workspace | Sandbox 创建前 | `WorkspaceConfig(mode=local_snapshot)` 从本地现有工程生成不可变快照，并复制到单 Attempt 工作区 | `harness/workspace/manager.py` |
-| 没有安全回写 | Validator / Workspace | 验收通过后 | 生成 ChangeSet/patch；回写前比较源文件哈希；冲突拒绝；临时文件原子替换并保留回滚备份 | `changeset.json`、`changes.patch` |
-| 恢复只改变状态 | Worker / Agent Loop | Reconciler 判定后 | `TaskRunner.resume` 恢复 Sandbox、Checkpoint 和 Loop；`RecoveryWorker` 只执行 `RESUMABLE` 项 | `harness/worker.py`、`harness/task_runner.py` |
-| 未知异常可能泄漏资源 | Runner Guard | 最外层异常边界 | 未分类异常先回收 Sandbox、失败化 Attempt/Execution、记录事件，再保留原异常 | `execution.unexpected_failure` |
-| 锁文件可能永久残留 | Persistence | 原子状态写入前 | 用 Windows `msvcrt` / POSIX `flock` 内核锁代替“文件存在即加锁”，进程崩溃自动释放 | `harness/persistence/atomic.py` |
-| Docker 环境不可复现 | Sandbox / Release | 容器创建与发布 | 固定项目 Dockerfile；状态记录镜像引用和容器 ID；生产可开启摘要强制校验 | `docker/harness-python.Dockerfile`、`HARNESS_REQUIRE_IMAGE_DIGEST=true` |
-
-阶段 7 的边界仍是单 Task、单 Agent、单 Sandbox；不引入任务分支合并、多 Agent 协同或远程分布式 Worker。`auto_after_validation` 只允许修改 Task 启动时快照覆盖的本地工程，`.git`、`.loop`、密钥文件、符号链接和越界路径均被拒绝。
 
 ## 6. 工作包依赖关系
 

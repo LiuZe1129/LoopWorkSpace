@@ -234,7 +234,8 @@
       "requirement_ids": ["REQ-INIT-002"],
       "type": "manual",
       "summary": "用户输入正确凭证可登录并进入主界面",
-      "given": ["NetSDK 已初始化", "测试设备 172.12.2.108:37777 在线", "账号 admin / 密码 admin1234 有效"],
+      "credential_ref": "secret://dahua-test-device/login",
+      "given": ["NetSDK 已初始化", "验收人通过授权渠道按 credential_ref 取得测试设备地址和临时登录凭据", "测试设备在线且登录凭据有效"],
       "when": ["用户打开登录对话框", "输入 IP/端口/账号/密码", "点击登录按钮"],
       "then": ["CLIENT_LoginWithHighLevelSecurity 返回 0 错误码", "应用进入主界面", "设备树开始加载通道"],
       "reviewer": "product-owner",
@@ -437,7 +438,7 @@
     "huaDesign 设计契约：单一主色 #1C79F4 + 4n 网格 + tabular-nums",
     "NetSDK 回调中禁止调用 SDK 接口（需信号转发到 Qt 主线程）",
     "单设备单登录场景（多设备管理为后续版本）",
-    "测试设备：172.12.2.108:37777 admin/admin1234（可配置）"
+    "测试设备地址和登录凭据由授权验收人通过 secret://dahua-test-device/login 取得；规格、日志和验收证据不得记录凭据明文"
   ],
   "dependencies": [
     {
@@ -470,7 +471,7 @@
     }
   ],
   "assumptions": [
-    "测试设备 172.12.2.108:37777 账号 admin 密码 admin1234 在线可用",
+    "测试设备在线，且授权验收人可以取得当前有效的临时登录凭据",
     "Qt 5.14.0 + MSVC 2017 x64 已安装并配置环境变量",
     "首版只支持主码流预览，子码流回放为后续版本",
     "单设备单登录场景，多设备管理为后续版本",

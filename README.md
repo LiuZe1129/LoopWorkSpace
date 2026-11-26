@@ -16,6 +16,22 @@ Sandbox；Docker 不可用时生成 `infrastructure` 失败结果，不回退宿
 任务源码默认使用本地现有工程的启动时快照，不要求固定 Git commit；只有确定性验收通过且
 源文件哈希未发生并发变化时，ChangeSet 才会原子回写本地工程。
 
+在仓库根目录初始化正式执行使用的 AgentProfile 和绑定：
+
+```powershell
+python -B -m scripts.bootstrap_harness_profiles
+```
+
+脚本为 `gate-auto`、`test-agent`、`client-dev`、`frontend-dev` 和 `backend-dev` 生成本地配置。
+默认使用 `gpt-6.1-terra`。更换模型或更新角色提示词时，用 `--model`（如需）和新的
+`--version` 生成新版本并更新这五个角色的默认绑定。正式执行还需要可用的 Docker 和
+通过本地环境注入的 `OPENAI_API_KEY`。
+
+大华客户端新建运行时使用 [v3 SpecSnapshot](specs/dahua-client/published/dahua-client-mvp/v3/spec-snapshot.json)。
+人工登录验收 `ACC-INIT-002` 使用 `secret://dahua-test-device/login`。
+测试设备负责人在团队授权的凭据系统中管理设备地址、端口和临时登录凭据，
+验收人按引用取用并在提交截图、日志或录像前脱敏。若旧凭据仍有效，请轮换或吊销。
+
 ```powershell
 python -m harness.cli --help
 python -m harness.cli task-state <execution_id>

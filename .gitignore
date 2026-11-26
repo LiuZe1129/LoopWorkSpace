@@ -1,4 +1,7 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+/.loop/harness/agent-bindings.json
+/.loop/harness/.agent-bindings.json.lock
+/.loop/harness/agents/
 
