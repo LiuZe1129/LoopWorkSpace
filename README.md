@@ -1,6 +1,26 @@
 # LoopWorkSpace
 based on loop-engineer software workspace
 
+## Harness 沙箱配置
+
+CLI 和 GraphFlow 从项目根目录的 `config/sandbox.json` 读取 `mode`。缺少配置文件时采用 `system`。
+
+| mode | 执行策略 |
+| --- | --- |
+| `system` | 默认使用 Windows AppContainer 和 Job Object。在不支持的系统上报告基础设施错误。 |
+| `docker` | 固定使用 Docker，沿用现有镜像和资源配置。 |
+| `docker-fallback` | 装配运行时时探测 Docker Engine；探测失败选择 Windows 后端。镜像缺失、工具失败或执行超时均不会触发跨后端重跑。 |
+
+Windows x64 部署包需包含 `bin/loop-appcontainer.exe`。在部署根目录运行一次
+`python scripts/prepare_windows_sandbox_tools.py`，从本机标准 CPython 安装准备只读工具包。
+`windows_tools` 可指向已部署的同类目录。工具调用按名称在该目录解析，运行账户需要可加载的 Windows 用户配置文件和对任务目录设置 NTFS 权限的能力。
+工具包包含 Python 标准库。其他任务依赖须随部署提供。每个 Attempt 共享一个工作区，工具返回时回收该次命令的子进程。
+控制进程重启后原生任务无法原地续跑。异常退出时可能留下 AppContainer 配置和工作区授权。
+切换模式后，旧记录仍按原后端身份校验。
+
+随附启动器可从源码重建，命令为
+`g++ -std=c++17 -municode -static -s harness/sandbox/windows_launcher.cpp -ladvapi32 -o bin/loop-appcontainer.exe`。
+
 ## Documentation
 
 - [Harness Agent-Loop MVP 建设与评审基线](documentation/agent-loop-mvp-review-baseline.md)

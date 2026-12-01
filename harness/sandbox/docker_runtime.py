@@ -55,6 +55,8 @@ class BoundedCommandRunner:
         timeout_seconds: float,
         max_output_bytes: int,
         stdin: bytes | None = None,
+        stop: threading.Event | None = None,
+        env: dict[str, str] | None = None,
     ) -> CommandOutcome:
         """运行无 shell 子进程，位于 Harness Docker CLI 的安全执行环节。"""
         started = time.monotonic()
@@ -65,6 +67,7 @@ class BoundedCommandRunner:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 shell=False,
+                env=env,
             )
         except FileNotFoundError as exc:
             raise InfrastructureUnavailableError("Docker CLI is unavailable") from exc
@@ -106,7 +109,7 @@ class BoundedCommandRunner:
         writer.start()
         timed_out = False
         while process.poll() is None:
-            if overflow.is_set():
+            if overflow.is_set() or (stop is not None and stop.is_set()):
                 process.kill()
                 break
             if time.monotonic() - started >= timeout_seconds:

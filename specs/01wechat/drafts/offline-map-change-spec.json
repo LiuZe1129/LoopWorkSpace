@@ -1,0 +1,134 @@
+{
+  "schema_version": "1.1",
+  "spec_id": "01wechat-offline-map",
+  "project": "01wechat",
+  "intent": {
+    "summary": "在微信小程序内离线浏览二维地图",
+    "outcome": "用户断网后仍能查看地图，用单指拖拽平移，用双指缩放。"
+  },
+  "scope": {
+    "in": [
+      "离线显示",
+      "单指拖拽平移",
+      "双指缩放"
+    ],
+    "out": [
+      "定位、导航、地点搜索"
+    ]
+  },
+  "requirements": [
+    {
+      "id": "REQ-MAP-001",
+      "type": "functional",
+      "priority": "MUST",
+      "actor": "小程序用户",
+      "condition": "打开地图页",
+      "system_response": "显示本地底图。"
+    },
+    {
+      "id": "REQ-MAP-002",
+      "type": "functional",
+      "priority": "MUST",
+      "actor": "小程序用户",
+      "condition": "在可移动范围内按住地图并滑动",
+      "system_response": "底图跟随手指移动，保持当前比例。"
+    },
+    {
+      "id": "REQ-MAP-003",
+      "type": "functional",
+      "priority": "MUST",
+      "actor": "小程序用户",
+      "condition": "两指在地图上张开或收拢",
+      "system_response": "围绕两指中心放大或缩小地图，在支持的比例边界停止缩放。"
+    }
+  ],
+  "acceptance_criteria": [
+    {
+      "id": "ACC-MAP-001",
+      "requirement_ids": [
+        "REQ-MAP-001"
+      ],
+      "type": "manual",
+      "summary": "离线显示",
+      "given": [
+        "小程序及约定的地图资源已安装，尚未打开地图页"
+      ],
+      "when": [
+        "关闭网络后首次进入地图页"
+      ],
+      "then": [
+        "能辨认底图上的参照物，网络记录中没有地图资源请求。"
+      ],
+      "reviewer": "项目验收人",
+      "review_scope": "微信真机断网操作",
+      "evidence_required": [
+        "离线页面截图",
+        "地图请求记录"
+      ]
+    },
+    {
+      "id": "ACC-MAP-002",
+      "requirement_ids": [
+        "REQ-MAP-002"
+      ],
+      "type": "manual",
+      "summary": "单指拖拽平移",
+      "given": [
+        "在底图中央选定一个参照物"
+      ],
+      "when": [
+        "单指横向、纵向、斜向拖动，再松手"
+      ],
+      "then": [
+        "参照物随手指同向移动，松手后视图保持稳定，地图比例不变。"
+      ],
+      "reviewer": "项目验收人",
+      "review_scope": "微信真机断网操作",
+      "evidence_required": [
+        "手势操作录屏"
+      ]
+    },
+    {
+      "id": "ACC-MAP-003",
+      "requirement_ids": [
+        "REQ-MAP-003"
+      ],
+      "type": "manual",
+      "summary": "双指缩放",
+      "given": [
+        "选择远离边缘的参照物，将两指置于其两侧"
+      ],
+      "when": [
+        "保持两指中心不动，张开再收拢，然后抬起一指继续拖动"
+      ],
+      "then": [
+        "张开放大、收拢缩小，参照物保持在两指中心附近；切换回单指时视图不跳回初始位置。"
+      ],
+      "reviewer": "项目验收人",
+      "review_scope": "微信真机断网操作",
+      "evidence_required": [
+        "手势操作录屏"
+      ]
+    }
+  ],
+  "constraints": [
+    "业务代码范围为 01WeChat/。"
+  ],
+  "dependencies": [
+    "用于验收的本地二维地图素材，需包含可辨认的参照物。"
+  ],
+  "assumptions": [
+    "草稿按底图资源随小程序预置设计，具体素材及交付方式待确认。"
+  ],
+  "open_questions": [
+    "首版底图使用已有地图文件、自绘示意图还是真实区域地图？如使用已有素材，其格式、大小和覆盖范围是什么？"
+  ],
+  "product_shape": {
+    "product_type": "wechat-miniprogram",
+    "platform": "wechat",
+    "language": "typescript"
+  },
+  "source_refs": [
+    "01WeChat/miniprogram/app.json"
+  ]
+}

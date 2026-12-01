@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 from pathlib import PurePosixPath
 
+from scheduler.path_security import validate_path_segment
+
 from harness.sandbox import SandboxExecRequest, SandboxManager
 
 from .contracts import PolicyDecision, ToolCall, ToolDefinition, ToolResult, ToolStatus
@@ -45,7 +47,7 @@ class BasicToolExecutor:
     ) -> ToolResult:
         relative = self._safe_relative(str(call.arguments["path"]))
         script = (
-            "import pathlib,sys; root=pathlib.Path('/workspace').resolve(); "
+            "import pathlib,sys; root=pathlib.Path.cwd().resolve(); "
             "target=(root/sys.argv[1]).resolve(); target.relative_to(root); "
             "sys.stdout.buffer.write(target.read_bytes())"
         )
@@ -85,7 +87,7 @@ class BasicToolExecutor:
         if len(content) > 10 * 1024 * 1024:
             return self._failure(call, policy, "file_too_large", "写入内容超过 10 MiB")
         script = (
-            "import pathlib,sys; root=pathlib.Path('/workspace').resolve(); "
+            "import pathlib,sys; root=pathlib.Path.cwd().resolve(); "
             "target=(root/sys.argv[1]).resolve(); target.relative_to(root); "
             "target.parent.mkdir(parents=True,exist_ok=True); target.write_bytes(sys.stdin.buffer.read())"
         )
@@ -153,6 +155,8 @@ class BasicToolExecutor:
         path = PurePosixPath(value)
         if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
             raise ValueError("workspace path escapes the Sandbox root")
+        for part in path.parts:
+            validate_path_segment(part, "workspace path")
         return path.as_posix()
 
     def _process_failure(

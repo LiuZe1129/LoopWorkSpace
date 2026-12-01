@@ -5,3 +5,4 @@ __pycache__/
 /.loop/harness/.agent-bindings.json.lock
 /.loop/harness/agents/
 
+/bin/windows-tools/

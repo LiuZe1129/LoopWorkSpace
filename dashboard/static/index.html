@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>任务进度看板 · Spec-Graphflow</title><link rel="stylesheet" href="/board.css"><script defer src="/board.js"></script></head>
+<body>
+<header><div class="brand"><span class="mark" aria-hidden="true">⑀</span>Spec-Graphflow</div><span class="page-title">任务进度看板</span><span class="readonly">只读模式</span></header>
+<div id="notice" role="status" hidden></div>
+<main>
+  <aside class="tasks"><h2>交付任务 <small id="count"></small></h2>
+    <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" aria-label="筛选任务" placeholder="筛选任务或项目"></label>
+    <nav aria-label="交付任务" id="tasks"></nav>
+  </aside>
+  <section class="work" id="work" aria-label="运行进度"><p class="empty">正在读取工作区…</p></section>
+  <aside class="inspector" aria-label="执行详情" id="inspector"></aside>
+</main><footer><span><i></i> 本地工作区</span><span id="synced">读取中</span></footer>
+</body></html>

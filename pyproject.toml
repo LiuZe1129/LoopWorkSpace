@@ -19,3 +19,6 @@ loop-harness = "harness.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["scheduler*", "harness*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

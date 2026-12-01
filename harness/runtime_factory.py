@@ -21,6 +21,7 @@ from .integration import AgentProfile, AgentProfileStore
 from .integration.graphflow_handler import HarnessNodeHandler
 from .models import ModelGateway, ModelProvider, OpenAIResponsesAdapter
 from .sandbox import DockerSandboxRuntime, SandboxManager, SandboxRuntime
+from .sandbox.windows_runtime import WindowsSandboxRuntime
 from .task_runner import HarnessTaskRunner
 from .tools import PolicyEngine, ToolRouter, build_mvp_registry
 from .tools.ledger import ToolLedger
@@ -38,11 +39,21 @@ class RuntimeConfig:
     require_image_digest: bool = False
     profile_bindings: str = ".loop/harness/agent-bindings.json"
 
+    sandbox_mode: str = "system"
+    windows_launcher: str = "bin/loop-appcontainer.exe"
+    windows_tools: str = "bin/windows-tools"
+
     @classmethod
-    def from_environment(cls) -> "RuntimeConfig":
+    def from_environment(cls, root: Path | None = None) -> "RuntimeConfig":
         """从环境读取显式配置，位于 Harness 进程启动时的生产参数加载环节。"""
+        path = (root or Path.cwd()) / "config" / "sandbox.json"
+        settings = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+        if not isinstance(settings, dict) or set(settings) - {"mode", "windows_launcher", "windows_tools"}:
+            raise ValueError(f"Invalid sandbox configuration: {path}")
         return cls(
-            docker_image=os.environ.get("HARNESS_DOCKER_IMAGE", cls.docker_image),
+            sandbox_mode=settings.get("mode", "system"),
+            windows_launcher=settings.get("windows_launcher", cls.windows_launcher),
+            windows_tools=settings.get("windows_tools", cls.windows_tools),            docker_image=os.environ.get("HARNESS_DOCKER_IMAGE", cls.docker_image),
             model_endpoint=os.environ.get("HARNESS_MODEL_ENDPOINT", cls.model_endpoint),
             allow_network=os.environ.get("HARNESS_ALLOW_NETWORK", "false").lower() == "true",
             require_image_digest=os.environ.get("HARNESS_REQUIRE_IMAGE_DIGEST", "false").lower() == "true",
@@ -73,20 +84,18 @@ class RuntimeFactory:
         sandbox_runtime: SandboxRuntime | None = None,
     ) -> None:
         self.root = root.resolve()
-        self.config = config or RuntimeConfig.from_environment()
+        self.config = config or RuntimeConfig.from_environment(self.root)
         self._provider = provider
         self._sandbox_runtime = sandbox_runtime
 
     def build(self) -> HarnessRuntime:
         """装配真实 Harness，位于 GraphFlow execute 和 CLI task-run 的共同启动环节。"""
-        if self.config.require_image_digest and "@sha256:" not in self.config.docker_image:
+        sandbox_runtime = self._sandbox_runtime or self._select_sandbox()
+        uses_image = getattr(sandbox_runtime, "backend", "docker") == "docker"
+        if uses_image and self.config.require_image_digest and "@sha256:" not in self.config.docker_image:
             raise RuntimeError("HARNESS_DOCKER_IMAGE must use an immutable sha256 digest")
         controller = HarnessController(self.root)
         provider = self._provider or self._openai_provider()
-        sandbox_runtime = self._sandbox_runtime or DockerSandboxRuntime(
-            self.root,
-            allow_network=self.config.allow_network,
-        )
         sandboxes = SandboxManager(self.root, sandbox_runtime, image=self.config.docker_image)
         router = ToolRouter(
             build_mvp_registry(),
@@ -112,6 +121,17 @@ class RuntimeFactory:
             resolver,
             sandboxes,
         )
+
+    def _select_sandbox(self) -> SandboxRuntime:
+        mode = self.config.sandbox_mode
+        if mode not in ("system", "docker", "docker-fallback"):
+            raise ValueError(f"Unknown sandbox mode: {mode!r}")
+        if mode != "system":
+            docker = DockerSandboxRuntime(self.root, allow_network=self.config.allow_network)
+            if mode == "docker" or docker.is_available():
+                return docker
+        tools = self.root / self.config.windows_tools
+        return WindowsSandboxRuntime(self.root, self.root / self.config.windows_launcher, tools)
 
     def _openai_provider(self) -> ModelProvider:
         """创建正式模型出口，位于 RuntimeFactory 的凭据 fail-closed 边界。"""

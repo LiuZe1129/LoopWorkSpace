@@ -1,7 +1,7 @@
 """Agent-Harness MVP 运维命令行入口。
 
 该模块位于操作者与 Harness Controller/TaskRunner 之间，提供 Task 登记、真实运行、
-状态、事件、结果、取消和恢复标记；正式运行固定使用 OpenAI Provider 与 Docker Sandbox。
+状态、事件、结果、取消和恢复标记；正式运行使用 OpenAI Provider 与配置的沙箱后端。
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     create = commands.add_parser("task-create", help="register an immutable Task JSON")
     create.add_argument("task_json")
-    run = commands.add_parser("task-run", help="run a registered Task with Docker Sandbox")
+    run = commands.add_parser("task-run", help="run a registered Task with the configured sandbox")
     run.add_argument("task_id")
     state = commands.add_parser("task-state", help="print TaskExecution state")
     state.add_argument("execution_id")

@@ -75,7 +75,8 @@ class SandboxManager:
         workspace.mkdir(parents=True, exist_ok=True)
         # 工作区是专用挂载目录；开放容器非 root 用户写权限，不扩展到仓库或其他 Task。
         try:
-            workspace.chmod(0o777)
+            if getattr(self._runtime, "backend", "docker") == "docker":
+                workspace.chmod(0o777)
         except OSError:
             pass
         handle = self._runtime.create(
@@ -95,7 +96,8 @@ class SandboxManager:
                 "attempt_id": attempt_id,
                 "runtime_id": handle.runtime_id,
                 # 镜像引用与容器 ID 位于 Harness 运行时证据链，便于复现实际 Sandbox 环境。
-                "image": self._image,
+                "backend": getattr(self._runtime, "backend", "docker"),
+                "image": self._image if getattr(self._runtime, "backend", "docker") == "docker" else None,
                 "workspace": workspace.as_posix(),
                 "status": "running",
             },
@@ -124,6 +126,8 @@ class SandboxManager:
             or payload.get("attempt_id") != attempt_id
         ):
             raise SandboxNotFoundError("Persisted Sandbox binding is inconsistent")
+        if payload.get("backend", "docker") != getattr(self._runtime, "backend", "docker"):
+            raise SandboxNotFoundError("Persisted sandbox uses a different backend")
         workspace = resolve_within(
             safe_child(
                 safe_child(self._sandboxes_root, execution_id, "execution_id"),
@@ -156,6 +160,8 @@ class SandboxManager:
     def destroy(self, sandbox_id: str) -> SandboxArtifactManifest:
         """收集 Artifact 后销毁容器，位于 Harness Attempt 进入终态的资源回收环节。"""
         execution_id, handle = self._require(sandbox_id)
+        if getattr(self._runtime, "backend", "") == "windows-appcontainer":
+            self._runtime.cancel(handle)
         manifest = self._collect_manifest(execution_id, handle)
         attempts_dir = resolve_within(
             safe_child(self._executions_root, execution_id, "execution_id"),
