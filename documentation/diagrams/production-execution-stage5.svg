@@ -1,0 +1,203 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="2160" viewBox="0 0 1800 2160">
+<title>当前架构约束下的软件生产执行图</title>
+<desc>2026-12-13。统一发布、通用调度、软件业务节点、Harness 委托、状态恢复与本地 ZIP 交付。</desc>
+<rect width="1800" height="2160" fill="#f7f9fc"/>
+<text x="50" y="59" font-family="Microsoft YaHei,Arial,sans-serif" font-size="34" font-weight="700" fill="#24374f" text-anchor="start">生产执行图 · 当前架构约束</text>
+<text x="50" y="96" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="400" fill="#60728a" text-anchor="start">software-delivery 2.0.0  /  发布 → 调度 → 节点执行 → 业务验收 → 本地交付</text>
+<text x="1750" y="58" font-family="Microsoft YaHei,Arial,sans-serif" font-size="17" font-weight="400" fill="#60728a" text-anchor="end">2026-12-13</text>
+<text x="50" y="148" font-family="Microsoft YaHei,Arial,sans-serif" font-size="24" font-weight="700" fill="#24374f" text-anchor="start">01  发布与固定运行身份</text>
+<rect x="50" y="180" width="250" height="90" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="175.0" y="207" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">发布需求</text>
+<text x="175.0" y="229" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">publish-spec / 通用发布 CLI</text>
+<path d="M 300,225 L 335,225" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="335.0,225.0 326.0,229.3 326.0,220.7" fill="#8293a9"/>
+<rect x="335" y="180" width="250" height="90" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="460.0" y="207" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">业务输入适配</text>
+<text x="460.0" y="229" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">软件包：SPEC → 计划输入</text>
+<path d="M 585,225 L 620,225" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="620.0,225.0 611.0,229.3 611.0,220.7" fill="#8293a9"/>
+<rect x="620" y="180" width="250" height="90" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="745.0" y="207" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">编图与装配预检</text>
+<text x="745.0" y="229" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">版本 / 权限 / Profile / 验收契约</text>
+<path d="M 870,225 L 905,225" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="905.0,225.0 896.0,229.3 896.0,220.7" fill="#8293a9"/>
+<rect x="905" y="180" width="250" height="90" rx="12" fill="#f2edfa" stroke="#a08abd" stroke-width="1.5"/>
+<text x="1030.0" y="207" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">发布 PREPARED</text>
+<text x="1030.0" y="229" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">完整候选与幂等身份先落盘</text>
+<path d="M 1155,225 L 1190,225" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="1190.0,225.0 1181.0,229.3 1181.0,220.7" fill="#8293a9"/>
+<rect x="1190" y="180" width="250" height="90" rx="12" fill="#f2edfa" stroke="#a08abd" stroke-width="1.5"/>
+<text x="1315.0" y="207" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">安装运行 BOUND</text>
+<text x="1315.0" y="229" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">计划 + 图 + 绑定；原子切换修订</text>
+<path d="M 1440,225 L 1475,225" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="1475.0,225.0 1466.0,229.3 1466.0,220.7" fill="#8293a9"/>
+<rect x="1475" y="180" width="250" height="90" rx="12" fill="#e8f6ee" stroke="#68a383" stroke-width="1.5"/>
+<text x="1600.0" y="207" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">受理 ACCEPTED</text>
+<text x="1600.0" y="229" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">可靠入队；此时尚未完成</text>
+<text x="50" y="307" font-family="Microsoft YaHei,Arial,sans-serif" font-size="17" font-weight="400" fill="#66788f" text-anchor="start">受理中断：worker 恢复 PREPARED；重复发布复用运行；已安装运行缺失修订时进入对账，禁止重建重跑。</text>
+<rect x="50" y="348" width="1700" height="125" rx="12" fill="#eaf0f7" stroke="#becdde" stroke-width="1.5"/>
+<text x="80" y="383" font-family="Microsoft YaHei,Arial,sans-serif" font-size="23" font-weight="700" fill="#24374f" text-anchor="start">02  通用控制层 · 贯穿所有业务节点</text>
+<text x="80" y="419" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="400" fill="#24374f" text-anchor="start">worker / CLI 推进 → 运行锁与状态版本 → 依赖满足 → 持久化领取 NodeAttempt → HandlerRef 分派 → 核验回执 → 状态提交</text>
+<text x="80" y="448" font-family="Microsoft YaHei,Arial,sans-serif" font-size="16" font-weight="400" fill="#566e89" text-anchor="start">恢复使用原绑定；处理器只返回结果，后续节点仍由调度器领取。每个非终态必须有就绪工作、在途执行、定时动作或明确等待。</text>
+<text x="50" y="530" font-family="Microsoft YaHei,Arial,sans-serif" font-size="24" font-weight="700" fill="#24374f" text-anchor="start">03  软件业务图与执行层</text>
+<text x="50" y="557" font-family="Microsoft YaHei,Arial,sans-serif" font-size="16" font-weight="400" fill="#60728a" text-anchor="start">灰色：业务依赖     蓝色虚线：显式委托 Harness     橙色虚线：预算内返工</text>
+<rect x="50" y="579" width="500" height="893" rx="12" fill="#f2f5fa" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="300" y="610" font-family="Microsoft YaHei,Arial,sans-serif" font-size="22" font-weight="700" fill="#24374f" text-anchor="middle">A · 绑定、规划、设计与编图</text>
+<rect x="650" y="579" width="500" height="893" rx="12" fill="#f2f5fa" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="900" y="610" font-family="Microsoft YaHei,Arial,sans-serif" font-size="22" font-weight="700" fill="#24374f" text-anchor="middle">B · 工作包实现与验证</text>
+<rect x="1250" y="579" width="500" height="893" rx="12" fill="#f2f5fa" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="1500" y="610" font-family="Microsoft YaHei,Arial,sans-serif" font-size="22" font-weight="700" fill="#24374f" text-anchor="middle">C · 最终验收与本地交付</text>
+<rect x="65" y="640" width="470" height="64" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="300.0" y="667" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">规格绑定</text>
+<text x="300.0" y="689" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">spec_binding_node</text>
+<path d="M 300,704 L 300,724" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="300.0,724.0 295.7,715.0 304.3,715.0" fill="#8293a9"/>
+<rect x="65" y="724" width="470" height="64" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="300.0" y="751" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">计划与验收条件检查</text>
+<text x="300.0" y="773" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">planning_node</text>
+<path d="M 300,788 L 300,808" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="300.0,808.0 295.7,799.0 304.3,799.0" fill="#8293a9"/>
+<rect x="65" y="808" width="470" height="64" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="300.0" y="835" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">计划门禁</text>
+<text x="300.0" y="857" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">plan_gate_node</text>
+<path d="M 300,872 L 300,892" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="300.0,892.0 295.7,883.0 304.3,883.0" fill="#8293a9"/>
+<rect x="65" y="892" width="470" height="64" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="300.0" y="919" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">架构影响记录</text>
+<text x="300.0" y="941" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">architecture_impact_node</text>
+<path d="M 300,956 L 300,976" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="300.0,976.0 295.7,967.0 304.3,967.0" fill="#8293a9"/>
+<rect x="65" y="976" width="470" height="64" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="300.0" y="1003" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">架构门禁</text>
+<text x="300.0" y="1025" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">architecture_gate_node</text>
+<path d="M 300,1040 L 300,1060" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="300.0,1060.0 295.7,1051.0 304.3,1051.0" fill="#8293a9"/>
+<rect x="65" y="1060" width="470" height="64" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="300.0" y="1087" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">设计规格 · 当前最小设计</text>
+<text x="300.0" y="1109" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">design_spec_node</text>
+<path d="M 300,1124 L 300,1144" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="300.0,1144.0 295.7,1135.0 304.3,1135.0" fill="#8293a9"/>
+<rect x="65" y="1144" width="470" height="64" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="300.0" y="1171" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">设计门禁</text>
+<text x="300.0" y="1193" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">design_gate_node</text>
+<path d="M 300,1208 L 300,1228" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="300.0,1228.0 295.7,1219.0 304.3,1219.0" fill="#8293a9"/>
+<rect x="65" y="1228" width="470" height="64" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="300.0" y="1255" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">细化计划 / 编译图修订</text>
+<text x="300.0" y="1277" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">drg_compile_node</text>
+<path d="M 300,1292 L 300,1312" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="300.0,1312.0 295.7,1303.0 304.3,1303.0" fill="#8293a9"/>
+<rect x="65" y="1312" width="470" height="64" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="300.0" y="1339" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">实施入口与工作包核验</text>
+<text x="300.0" y="1361" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">implementation_drg_node</text>
+<path d="M 535,1344 L 600,1344 L 600,688 L 665,688" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="665.0,688.0 656.0,692.3 656.0,683.7" fill="#8293a9"/>
+<rect x="665" y="656" width="470" height="64" rx="12" fill="#eaf2ff" stroke="#4a80c2" stroke-width="1.5"/>
+<text x="900.0" y="683" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">工作包 k · 实现</text>
+<text x="900.0" y="705" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">wp-k_implement  |  software.harness</text>
+<rect x="665" y="785" width="470" height="64" rx="12" fill="#eaf2ff" stroke="#4a80c2" stroke-width="1.5"/>
+<text x="900.0" y="812" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">工作包 k · 验证</text>
+<text x="900.0" y="834" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">wp-k_test  |  software.harness</text>
+<path d="M 900,720 L 900,785" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="900.0,785.0 895.7,776.0 904.3,776.0" fill="#8293a9"/>
+<text x="900" y="884" font-family="Microsoft YaHei,Arial,sans-serif" font-size="16" font-weight="400" fill="#b4771e" text-anchor="middle">验证失败且策略授权：返工本工作包实现</text>
+<path d="M 665,817 L 639,817 L 639,688 L 665,688" fill="none" stroke="#c38c36" stroke-width="2" stroke-dasharray="7 6"/>
+<polygon points="665.0,688.0 656.0,692.3 656.0,683.7" fill="#c38c36"/>
+<rect x="665" y="919" width="470" height="86" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="900.0" y="946" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">还有下一个工作包？</text>
+<text x="900.0" y="968" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">有：进入 k+1 实现；无：进入最终验收</text>
+<text x="900.0" y="990" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">图示判断，不是实际 Graph 节点</text>
+<path d="M 900,849 L 900,919" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="900.0,919.0 895.7,910.0 904.3,910.0" fill="#8293a9"/>
+<path d="M 665,962 L 618,962 L 618,688 L 665,688" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="665.0,688.0 656.0,692.3 656.0,683.7" fill="#8293a9"/>
+<path d="M 1135,962 L 1190,962 L 1190,672 L 1265,672" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="1265.0,672.0 1256.0,676.3 1256.0,667.7" fill="#8293a9"/>
+<text x="1190" y="634" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#60728a" text-anchor="middle">全部完成</text>
+<rect x="1265" y="640" width="470" height="64" rx="12" fill="#eaf2ff" stroke="#4a80c2" stroke-width="1.5"/>
+<text x="1500.0" y="667" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">最终验收 · 委托 Harness</text>
+<text x="1500.0" y="689" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">final_gate_node</text>
+<path d="M 1500,704 L 1500,724" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="1500.0,724.0 1495.7,715.0 1504.3,715.0" fill="#8293a9"/>
+<rect x="1265" y="724" width="470" height="64" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="1500.0" y="751" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">SPEC—实现—证据符合性</text>
+<text x="1500.0" y="773" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">conformance_node</text>
+<path d="M 1500,788 L 1500,808" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="1500.0,808.0 1495.7,799.0 1504.3,799.0" fill="#8293a9"/>
+<rect x="1265" y="808" width="470" height="64" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="1500.0" y="835" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">交付审核</text>
+<text x="1500.0" y="857" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">delivery_review_node</text>
+<path d="M 1500,872 L 1500,892" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="1500.0,892.0 1495.7,883.0 1504.3,883.0" fill="#8293a9"/>
+<rect x="1265" y="892" width="470" height="64" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="1500.0" y="919" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">已验收构建快照 → 本地 ZIP</text>
+<text x="1500.0" y="941" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">deploy_node</text>
+<path d="M 1500,956 L 1500,976" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="1500.0,976.0 1495.7,967.0 1504.3,967.0" fill="#8293a9"/>
+<rect x="1265" y="976" width="470" height="64" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="1500.0" y="1003" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">终结标记 · 尚非 Run=DONE</text>
+<text x="1500.0" y="1025" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">done_node</text>
+<rect x="665" y="1080" width="470" height="211" rx="12" fill="#eaf2ff" stroke="#4a80c2" stroke-width="1.5"/>
+<text x="900.0" y="1107" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">Harness 执行内核</text>
+<text x="900.0" y="1129" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">SoftwareTaskBuilder：Task + 固定 Profile</text>
+<text x="900.0" y="1151" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">创建 Execution / Attempt → 沙箱启动</text>
+<text x="900.0" y="1173" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">AgentLoop / 工具 / 验证器</text>
+<text x="900.0" y="1195" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">TaskResult → 业务处理器 → NodeResult</text>
+<path d="M 1135,688 L 1160,688 L 1160,1150 L 1135,1150" fill="none" stroke="#4a80c2" stroke-width="2" stroke-dasharray="7 6"/>
+<polygon points="1135.0,1150.0 1144.0,1145.7 1144.0,1154.3" fill="#4a80c2"/>
+<path d="M 1135,817 L 1160,817" fill="none" stroke="#4a80c2" stroke-width="2" stroke-dasharray="7 6"/>
+<path d="M 1265,672 L 1222,672 L 1222,1230 L 1135,1230" fill="none" stroke="#4a80c2" stroke-width="2" stroke-dasharray="7 6"/>
+<polygon points="1135.0,1230.0 1144.0,1225.7 1144.0,1234.3" fill="#4a80c2"/>
+<rect x="665" y="1330" width="470" height="105" rx="12" fill="#f2edfa" stroke="#a08abd" stroke-width="1.5"/>
+<text x="900.0" y="1357" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">统一回执与状态提交</text>
+<text x="900.0" y="1379" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">result_ready → committing → committed</text>
+<text x="900.0" y="1401" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">输入快照 / 产物快照 / Execution 关联</text>
+<path d="M 900,1291 L 900,1330" fill="none" stroke="#4a80c2" stroke-width="2" stroke-dasharray="7 6"/>
+<polygon points="900.0,1330.0 895.7,1321.0 904.3,1321.0" fill="#4a80c2"/>
+<rect x="1265" y="1080" width="470" height="84" rx="12" fill="#ffffff" stroke="#c8d3e1" stroke-width="1.5"/>
+<text x="1500.0" y="1107" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">工作流业务验收契约</text>
+<text x="1500.0" y="1129" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">completion_ref：当前 SPEC、有效尝试与结论</text>
+<path d="M 1500,1040 L 1500,1080" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="1500.0,1080.0 1495.7,1071.0 1504.3,1071.0" fill="#8293a9"/>
+<rect x="1265" y="1191" width="470" height="84" rx="12" fill="#f2edfa" stroke="#a08abd" stroke-width="1.5"/>
+<text x="1500.0" y="1218" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">本地导出与交付回执</text>
+<text x="1500.0" y="1240" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">有效产物快照 → deliveries/ → 回执指针</text>
+<path d="M 1500,1164 L 1500,1191" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="1500.0,1191.0 1495.7,1182.0 1504.3,1182.0" fill="#8293a9"/>
+<rect x="1265" y="1302" width="470" height="84" rx="12" fill="#e8f6ee" stroke="#68a383" stroke-width="1.5"/>
+<text x="1500.0" y="1329" font-family="Microsoft YaHei,Arial,sans-serif" font-size="19" font-weight="700" fill="#24374f" text-anchor="middle">证据清单有效 → Run=DONE</text>
+<text x="1500.0" y="1351" font-family="Microsoft YaHei,Arial,sans-serif" font-size="14" font-weight="400" fill="#586b82" text-anchor="middle">保存清单哈希后，由统一状态入口提交</text>
+<path d="M 1500,1275 L 1500,1302" fill="none" stroke="#8293a9" stroke-width="2"/>
+<polygon points="1500.0,1302.0 1495.7,1293.0 1504.3,1293.0" fill="#8293a9"/>
+<text x="1500" y="1426" font-family="Microsoft YaHei,Arial,sans-serif" font-size="16" font-weight="400" fill="#2d7653" text-anchor="middle">看板下载：再次核验回执、证据与文件哈希</text>
+<path d="M 1500,1386 L 1500,1404" fill="none" stroke="#68a383" stroke-width="2"/>
+<polygon points="1500.0,1404.0 1495.7,1395.0 1504.3,1395.0" fill="#68a383"/>
+<text x="50" y="1530" font-family="Microsoft YaHei,Arial,sans-serif" font-size="24" font-weight="700" fill="#24374f" text-anchor="start">04  状态闭环、恢复与审计</text>
+<rect x="50" y="1560" width="550" height="231" rx="12" fill="#ffffff" stroke="#d5deea" stroke-width="1.5"/>
+<text x="74" y="1599" font-family="Microsoft YaHei,Arial,sans-serif" font-size="23" font-weight="700" fill="#24374f" text-anchor="start">节点状态</text>
+<text x="74" y="1642" font-family="Microsoft YaHei,Arial,sans-serif" font-size="16" font-weight="400" fill="#536b85" text-anchor="start">PENDING → READY → RUNNING → SUCCEEDED</text>
+<text x="74" y="1677" font-family="Microsoft YaHei,Arial,sans-serif" font-size="16" font-weight="400" fill="#536b85" text-anchor="start">可重试：RETRY_WAIT → 到期 READY → 新尝试</text>
+<text x="74" y="1712" font-family="Microsoft YaHei,Arial,sans-serif" font-size="16" font-weight="400" fill="#536b85" text-anchor="start">返工：撤销目标与下游有效结果，保留历史</text>
+<text x="74" y="1747" font-family="Microsoft YaHei,Arial,sans-serif" font-size="16" font-weight="400" fill="#536b85" text-anchor="start">不可重试 / 预算耗尽：节点 FAILED，运行 ESCALATED</text>
+<rect x="625" y="1560" width="550" height="231" rx="12" fill="#ffffff" stroke="#d5deea" stroke-width="1.5"/>
+<text x="649" y="1599" font-family="Microsoft YaHei,Arial,sans-serif" font-size="23" font-weight="700" fill="#24374f" text-anchor="start">等待与中断恢复</text>
+<text x="649" y="1642" font-family="Microsoft YaHei,Arial,sans-serif" font-size="16" font-weight="400" fill="#536b85" text-anchor="start">AWAITING_INPUT：原因 / 责任方 / 条件 / 期限</text>
+<text x="649" y="1677" font-family="Microsoft YaHei,Arial,sans-serif" font-size="16" font-weight="400" fill="#536b85" text-anchor="start">审批、补材料、规格变更、执行对账分别核验</text>
+<text x="649" y="1712" font-family="Microsoft YaHei,Arial,sans-serif" font-size="16" font-weight="400" fill="#536b85" text-anchor="start">可信回执已确认：恢复提交，不重复下发</text>
+<text x="649" y="1747" font-family="Microsoft YaHei,Arial,sans-serif" font-size="16" font-weight="400" fill="#536b85" text-anchor="start">拒绝 / 超时 → ESCALATED；结果不明不盲目重放</text>
+<rect x="1200" y="1560" width="550" height="231" rx="12" fill="#ffffff" stroke="#d5deea" stroke-width="1.5"/>
+<text x="1224" y="1599" font-family="Microsoft YaHei,Arial,sans-serif" font-size="23" font-weight="700" fill="#24374f" text-anchor="start">身份与证据追溯</text>
+<text x="1224" y="1642" font-family="Microsoft YaHei,Arial,sans-serif" font-size="16" font-weight="400" fill="#536b85" text-anchor="start">publication_id → run_id / generation</text>
+<text x="1224" y="1677" font-family="Microsoft YaHei,Arial,sans-serif" font-size="16" font-weight="400" fill="#536b85" text-anchor="start">→ GraphRevision / BindingHash → NodeAttempt</text>
+<text x="1224" y="1712" font-family="Microsoft YaHei,Arial,sans-serif" font-size="16" font-weight="400" fill="#536b85" text-anchor="start">→ Task / Execution / Harness Attempt → 回执</text>
+<text x="1224" y="1747" font-family="Microsoft YaHei,Arial,sans-serif" font-size="16" font-weight="400" fill="#536b85" text-anchor="start">→ 验收项 / 产物哈希 / 本地交付回执</text>
+<rect x="50" y="1820" width="1700" height="263" rx="12" fill="#eef2f7" stroke="#d5deea" stroke-width="1.5"/>
+<text x="78" y="1861" font-family="Microsoft YaHei,Arial,sans-serif" font-size="23" font-weight="700" fill="#24374f" text-anchor="start">必须遵守的架构边界</text>
+<text x="78" y="1902" font-family="Microsoft YaHei,Arial,sans-serif" font-size="17" font-weight="400" fill="#526981" text-anchor="start">① 软件固定主干与工作包生成属于业务包；通用引擎按协议管理依赖、分派、状态与恢复。</text>
+<text x="78" y="1931" font-family="Microsoft YaHei,Arial,sans-serif" font-size="17" font-weight="400" fill="#526981" text-anchor="start">② 角色名不等于 Agent 会话。当前默认只有实现、验证、最终验收三类节点委托 Harness；每次节点尝试最多一个 Task。</text>
+<text x="78" y="1960" font-family="Microsoft YaHei,Arial,sans-serif" font-size="17" font-weight="400" fill="#526981" text-anchor="start">③ 图修订成组提交；已完成和在途节点不能静默替换。当前调度按运行串行推进，不表示节点并发。</text>
+<text x="78" y="1989" font-family="Microsoft YaHei,Arial,sans-serif" font-size="17" font-weight="400" fill="#526981" text-anchor="start">④ done_node 仅是图终结标记。业务验收、交付回执及证据清单有效后才提交 DONE；本地 ZIP 不表示远程部署。</text>
+<text x="78" y="2018" font-family="Microsoft YaHei,Arial,sans-serif" font-size="17" font-weight="400" fill="#526981" text-anchor="start">⑤ 证据失效会阻止下载；历史 DONE 保留，复核可返回 INVALID_EVIDENCE。终态重开显式创建新 generation。</text>
+<text x="78" y="2047" font-family="Microsoft YaHei,Arial,sans-serif" font-size="17" font-weight="400" fill="#526981" text-anchor="start">⑥ 持续自动推进依赖 worker 进程；真实模型、远程沙箱及未知副作用的业务对账仍需对应环境和证据。</text>
+<text x="50" y="2126" font-family="Microsoft YaHei,Arial,sans-serif" font-size="15" font-weight="400" fill="#7a8ba0" text-anchor="start">依据：software/bindings.py · software/compiler.py · lifecycle.py · publication.py · completion.py</text>
+</svg>

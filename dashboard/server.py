@@ -2,10 +2,12 @@
 
 import argparse
 import json
+import hashlib
+import shutil
 from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit, quote
 
 
 ASSETS = Path(__file__).with_name("static")
@@ -107,6 +109,12 @@ class Reader:
 
     def run(self, folder, state, spec, executions):
         run_id = state["run_id"]
+        if (folder / "active-revision.json").is_file():
+            from scheduler.workflow import RevisionStore
+            bundle = RevisionStore(self.root, run_id).current()
+            if bundle["binding"]["definition"].get("completion_ref") or not state.get("bound_spec"):
+                from dashboard.workflows import project
+                return project(self, folder, state, executions)
         graph = self.read(folder / "execution-graph.json")
         plan = self.read(folder / "execution-plan.json")
         report = self.read(folder / "conformance-report.json")
@@ -130,11 +138,14 @@ class Reader:
         for node in set(statuses) | {n for r, n in executions if r == run_id and n}:
             nodes.setdefault(node, {"id": node})
         for node, view in nodes.items():
-            view.update(status=statuses.get(node, "pending"), artifact=artifacts.get(node),
+            view.update(lifecycle=(state.get("node_states") or {}).get(node),
+                        attempt=(state.get("attempts") or {}).get(node, 0),
+                        status=statuses.get(node, "pending"), artifact=artifacts.get(node),
                         executions=executions.get((run_id, node), []))
         packages = [pick(p, "id", "title", "implementation_focus", "acceptance_criteria")
                     for p in objects(plan.get("work_packages"))]
         return dict(id=run_id, version=state["bound_spec"].get("version"), title=(spec.get("intent") or {}).get("summary"),
+                    downloadable=(state.get("status") == "DONE" and (folder / "artifacts/delivery.zip").is_file()),
                     status=state.get("status"), error=state.get("last_error"), nodes=list(nodes.values()),
                     packages=packages, acceptance=criteria(spec, report),
                     evaluated=bool(report), events=self.read(folder / "events.jsonl", events=True))
@@ -161,7 +172,18 @@ class Reader:
         for path in sorted((self.root / ".loop/runs").glob("*/run-state.json")):
             state = self.read(path)
             binding = state.get("bound_spec") or {}
-            if not state.get("run_id") or not binding:
+            if not state.get("run_id"):
+                continue
+            if not binding:
+                if (path.parent / "active-revision.json").is_file():
+                    try:
+                        from dashboard.workflows import project
+                        run = project(self, path.parent, state, executions)
+                        task = group(run["workflow"]["workflow_id"], state["run_id"])
+                        task["runs"].append(run)
+                        task["title"] = run["title"]
+                    except (ValueError, OSError, KeyError) as exc:
+                        self.warnings.append(str(exc))
                 continue
             matched = snapshots.get(str(binding.get("snapshot_uri", "")).replace(chr(92), "/"))
             task, spec = matched if matched else (group("未定位项目", binding.get("spec_id", "—")), {})
@@ -203,11 +225,66 @@ def criteria(spec, report):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def download(self, run_id, delivery_id=None):
+        if not run_id or Path(run_id).name != run_id or any(c in run_id for c in "/\\:") or run_id in {".", ".."}:
+            self.send_error(404)
+            return
+        root = self.server.workspace
+        folder = root / ".loop" / "runs" / run_id
+        if (folder / "delivery-receipt.json").is_file():
+            try:
+                from scheduler.completion import load_delivery, file_hash
+                archive, item, _ = load_delivery(root, run_id, delivery_id)
+                with archive.open("rb") as stream:
+                    sha = hashlib.sha256()
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        sha.update(chunk)
+                    if sha.hexdigest() != item["sha256"]:
+                        raise ValueError("delivery changed before download")
+                    stream.seek(0)
+                    self.send_response(200)
+                    self.send_header("Content-Type", item["media_type"])
+                    self.send_header("Content-Disposition", "attachment; filename*=UTF-8\'\'" + quote(item["filename"]))
+                    self.send_header("Content-Length", str(item["size"]))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    shutil.copyfileobj(stream, self.wfile)
+            except (ValueError, OSError, KeyError):
+                self.send_error(409)
+            return
+        archive = folder / "artifacts" / "delivery.zip"
+        reader = Reader(root)
+        state = reader.read(folder / "run-state.json")
+        receipt = reader.read(folder / "artifacts" / "deploy_node.json")
+        expected = archive.relative_to(root).as_posix()
+        if (state.get("status") != "DONE" or state.get("run_id") != run_id or
+                receipt.get("archive") != expected or archive.resolve() != archive or not archive.is_file()):
+            self.send_error(404)
+            return
+        with archive.open("rb") as stream:
+            sha = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                sha.update(chunk)
+            if sha.hexdigest() != receipt.get("sha256"):
+                self.send_error(409)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", 'attachment; filename="delivery.zip"')
+            self.send_header("Content-Length", str(stream.tell()))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            stream.seek(0)
+            shutil.copyfileobj(stream, self.wfile)
+
     def do_GET(self):
         if self.headers.get("Host", "").split(":")[0].lower() not in {"127.0.0.1", "localhost"}:
             self.send_error(403)
             return
         path = urlsplit(self.path).path
+        if path == "/api/delivery":
+            self.download(parse_qs(urlsplit(self.path).query).get("run", [""])[0], parse_qs(urlsplit(self.path).query).get("delivery", [None])[0])
+            return
         if path == "/api/board":
             content = json.dumps(Reader(self.server.workspace).board(), ensure_ascii=False).encode()
             mime = "application/json"

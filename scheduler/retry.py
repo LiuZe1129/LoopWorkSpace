@@ -24,7 +24,17 @@ class RetryManager:
         self.store = GraphRunStore(root)
         self.events = EventLogger(root)
 
-    def reset_node(self, run_id: str, node_id: str) -> InvalidationResult:
+    def reset_node(self, run_id: str, node_id: str, *, reopen: bool = False) -> InvalidationResult:
+        with self.store.dispatch_lock(run_id):
+            return self._reset_node(run_id, node_id, reopen=reopen)
+
+    def _reset_node(self, run_id: str, node_id: str, *, reopen: bool = False,
+                    failure_node: str | None = None) -> InvalidationResult:
+        from .workflow import RevisionStore
+        bound = RevisionStore(self.root, run_id).current()
+        if bound and bound["binding"]["definition"].get("completion_ref"):
+            return InvalidationResult(run_id, node_id, issues=[ValidationIssue(
+                "retry.bound_workflow", "error", "Use lifecycle control for a bound production workflow")])
         graph = read_json(self.store.run_dir(run_id) / "execution-graph.json")
         node_ids = {node["id"] for node in graph.get("nodes", []) or []}
         if node_id not in node_ids:
@@ -41,15 +51,23 @@ class RetryManager:
             )
 
         state = self.store.read_state(run_id)
+        if state.status not in {"RUNNING", "BOUND", "PLANNING"}:
+            if not reopen or state.status not in {"DONE", "FAILED", "ESCALATED"}:
+                return InvalidationResult(run_id, node_id, issues=[
+                    ValidationIssue("retry.invalid_status", "error", f"Cannot reset run in {state.status}")
+                ])
+            state.generation += 1
         invalidated = sorted(downstream_nodes(graph, node_id) | {node_id}, key=lambda item: graph_order(graph).get(item, 0))
         invalidated_set = set(invalidated)
+        state.active_node = None
         state.completed_nodes = [item for item in state.completed_nodes if item not in invalidated_set]
         state.failed_nodes = [item for item in state.failed_nodes if item not in invalidated_set]
         state.blocked_nodes = [item for item in state.blocked_nodes if item not in invalidated_set]
         state.current_nodes = [item for item in state.current_nodes if item not in invalidated_set]
         state.status = "RUNNING"
         state.last_error = None
-        state.retry_count[node_id] = int(state.retry_count.get(node_id, 0) or 0) + 1
+        counter = failure_node or node_id
+        state.retry_count[counter] = state.retry_count.get(counter, 0) + 1
 
         removed = self.remove_node_artifacts(run_id, invalidated_set)
         state.artifact_refs = [
@@ -71,7 +89,7 @@ class RetryManager:
                 "node_id": node_id,
                 "invalidated_nodes": invalidated,
                 "removed_artifacts": removed,
-                "retry_count": state.retry_count[node_id],
+                "retry_count": state.retry_count[counter],
             },
         )
         return InvalidationResult(run_id=run_id, reset_node=node_id, invalidated_nodes=invalidated, removed_artifacts=removed)
@@ -86,6 +104,11 @@ class RetryManager:
                 removed.append(relative_to_root(self.root, path))
         for path in [run_dir / "conformance-report.json", run_dir / "spec-change-request.json"]:
             if path.exists() and should_remove_run_level_artifact(path.name, node_ids):
+                path.unlink()
+                removed.append(relative_to_root(self.root, path))
+        for name in ("evidence-manifest.json", "artifacts/delivery.zip"):
+            path = run_dir / name
+            if path.is_file() and (name == "evidence-manifest.json" or "deploy_node" in node_ids):
                 path.unlink()
                 removed.append(relative_to_root(self.root, path))
         return sorted(removed)

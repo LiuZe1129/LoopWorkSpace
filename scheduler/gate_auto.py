@@ -85,7 +85,7 @@ def _check_architecture_gate(root: Path, state: RunState) -> list[GateCheckResul
             passed=False,
         )]
     artifact = read_json(arch_path)
-    has_architecture = "architecture" in str(artifact.get("node_id", "")) or artifact.get("status") == "success"
+    has_architecture = artifact.get("node_id") == "architecture_impact_node" and artifact.get("status") == "success"
     return [GateCheckResult(
         id="architecture_impact_node.json",
         check="artifact exists and status=success",

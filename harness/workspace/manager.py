@@ -220,6 +220,8 @@ class WorkspaceManager:
             if not path.is_file():
                 continue
             relative = path.resolve().relative_to(workspace_root).as_posix()
+            if relative.startswith(".harness-inputs/"):
+                continue
             if self._excluded(relative, session.config.exclude):
                 raise WorkspacePreparationError(f"Workspace contains forbidden path: {relative}")
             item = self._describe(path, relative)
@@ -242,7 +244,7 @@ class WorkspaceManager:
 
     def _excluded(self, relative: str, patterns: tuple[str, ...]) -> bool:
         parts = relative.split("/")
-        if any(part in {".git", ".loop", "node_modules", "__pycache__"} for part in parts):
+        if any(part in {".git", ".loop", ".harness-inputs", "node_modules", "__pycache__"} for part in parts):
             return True
         if any(part == ".env" or part.startswith(".env.") for part in parts):
             return True

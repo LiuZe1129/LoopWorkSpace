@@ -57,6 +57,10 @@ class ContextManager:
         task_payload = {
             "task_id": task.task_id,
             "objective": task.objective,
+            "task_type": task.task_type,
+            "payload_version": task.payload_version,
+            "payload": task.payload,
+            "inputs": [{"name": x.name, "path": f".harness-inputs/{x.name}"} for x in task.input_materials],
             "input_refs": list(task.input_refs),
             "acceptance": list(task.acceptance),
             "permissions": task.permissions.to_dict(),

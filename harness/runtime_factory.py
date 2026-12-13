@@ -18,7 +18,6 @@ from .agent_loop import AgentLoop
 from .controller import HarnessController
 from .contracts import AgentProfileRef
 from .integration import AgentProfile, AgentProfileStore
-from .integration.graphflow_handler import HarnessNodeHandler
 from .models import ModelGateway, ModelProvider, OpenAIResponsesAdapter
 from .sandbox import DockerSandboxRuntime, SandboxManager, SandboxRuntime
 from .sandbox.windows_runtime import WindowsSandboxRuntime
@@ -67,7 +66,6 @@ class HarnessRuntime:
 
     controller: HarnessController
     runner: HarnessTaskRunner
-    handler: HarnessNodeHandler
     profile_resolver: Callable[[str], AgentProfile]
     sandboxes: SandboxManager
 
@@ -95,7 +93,7 @@ class RuntimeFactory:
         if uses_image and self.config.require_image_digest and "@sha256:" not in self.config.docker_image:
             raise RuntimeError("HARNESS_DOCKER_IMAGE must use an immutable sha256 digest")
         controller = HarnessController(self.root)
-        provider = self._provider or self._openai_provider()
+        provider = self._provider or _LazyProvider(self._openai_provider)
         sandboxes = SandboxManager(self.root, sandbox_runtime, image=self.config.docker_image)
         router = ToolRouter(
             build_mvp_registry(),
@@ -117,7 +115,6 @@ class RuntimeFactory:
         return HarnessRuntime(
             controller,
             runner,
-            HarnessNodeHandler(self.root, runner, resolver),
             resolver,
             sandboxes,
         )
@@ -156,3 +153,17 @@ class RuntimeFactory:
 
         return resolve
 
+
+
+class _LazyProvider:
+    """Only model-driven execution needs provider credentials."""
+
+    def __init__(self, factory):
+        self.factory = factory
+        self.provider = None
+
+    def complete(self, request, *, timeout_seconds):
+        """首次模型调用时加载凭据，位于 Harness 模型策略的延迟装配边界。"""
+        if self.provider is None:
+            self.provider = self.factory()
+        return self.provider.complete(request, timeout_seconds=timeout_seconds)

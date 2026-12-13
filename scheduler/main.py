@@ -28,8 +28,78 @@ def _build_production_executor(root: Path, retry_policy=None) -> DRGExecutor:
     """装配正式 GraphFlow→Harness 执行器，位于 CLI execute/smoke 的 Composition Root。"""
     from harness.runtime_factory import RuntimeFactory
 
-    runtime = RuntimeFactory(root).build()
-    return DRGExecutor(root, retry_policy=retry_policy, harness_handler=runtime.handler)
+    from .delivery_handlers import DeliveryHandlers
+    from .harness_handler import HarnessNodeHandler
+
+    runtime = None
+    handler = None
+    def execute_task(run_id, graph, state, node):
+        nonlocal runtime, handler
+        if runtime is None:
+            runtime = RuntimeFactory(root).build()
+            handler = HarnessNodeHandler(root, runtime.runner, runtime.profile_resolver)
+        return handler(run_id, graph, state, node)
+
+    def preflight(node):
+        nonlocal runtime, handler
+        if runtime is None:
+            runtime = RuntimeFactory(root).build()
+            handler = HarnessNodeHandler(root, runtime.runner, runtime.profile_resolver)
+        runtime.profile_resolver(str(node.get("agent", "")))
+    execute_task.preflight = preflight
+    return DRGExecutor(root, retry_policy=retry_policy, harness_handler=execute_task, production=True)
+
+
+def execute_published(root: Path, path: Path) -> int:
+    snapshot = load_spec_snapshot(path)
+    legacy_id = "publish-" + snapshot.content_hash.split(":")[-1][:32]
+    if GraphRunStore(root).run_dir(legacy_id).exists():
+        return _execute_legacy_published(root, path)
+    from .workflows.software.publication import publish_snapshot
+    result = publish_snapshot(root, path)
+    print(json.dumps({**result, "snapshot": path.relative_to(root).as_posix()}, ensure_ascii=False))
+    return execution_exit_code(result["status"])
+
+
+def _execute_legacy_published(root: Path, path: Path) -> int:
+    from harness.persistence.atomic import _exclusive_lock
+
+    snapshot = load_spec_snapshot(path)
+    run_id = "publish-" + snapshot.content_hash.split(":")[-1][:32]
+    store = GraphRunStore(root)
+    directory = store.run_dir(run_id)
+    with _exclusive_lock(root / ".loop" / ("launch-" + run_id)):
+        if not directory.exists():
+            store.create(path, run_id)
+        state = store.read_state(run_id)
+        if state.bound_spec != snapshot.spec_ref(root):
+            raise ValueError("Published run binding conflict")
+        if state.status in {"BOUND", "PLANNING"}:
+            state.status = "PLANNING"
+            store.write_state(state)
+            plan = generate_execution_plan(root, run_id)
+            issues = plan.issues or compile_execution_graph(root, run_id).issues
+            if issues:
+                state.status = "FAILED"
+                state.last_error = "; ".join(i.message for i in issues)
+                store.write_state(state)
+        if state.status in {"BOUND", "PLANNING", "RUNNING"}:
+            executor = _build_production_executor(root)
+            result = executor.run(run_id)
+            while result.status == "RUNNING":
+                result = executor.run(run_id)
+            status = result.status
+        else:
+            status = state.status
+        print(json.dumps({"snapshot": str(path.relative_to(root)), "run_id": run_id, "status": status,
+                          "error": store.read_state(run_id).last_error}, ensure_ascii=False))
+        return execution_exit_code(status)
+
+
+def execution_exit_code(status: str) -> int:
+    if status == "DONE":
+        return 0
+    return 2 if status.startswith("AWAITING_") or status in {"BOUND", "PLANNING", "RUNNING", "ACCEPTED"} else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -61,6 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
     publish_spec.add_argument("change_spec")
     publish_spec.add_argument("--version", type=int, default=1)
     publish_spec.add_argument("--product-spec", default=None)
+    publish_spec.add_argument("--publish-only", action="store_true", help="publish without starting delivery")
 
     smoke_flow = sub.add_parser("smoke-flow", help="run the full SpecSnapshot -> GraphRun smoke flow")
     smoke_flow.add_argument("change_spec")
@@ -106,6 +177,7 @@ def build_parser() -> argparse.ArgumentParser:
     reset_node = sub.add_parser("reset-node", help="invalidate a node and its downstream nodes for retry")
     reset_node.add_argument("run_id")
     reset_node.add_argument("node_id")
+    reset_node.add_argument("--reopen", action="store_true", help="start a new generation of a terminal run")
 
     supersede_run = sub.add_parser("supersede-run", help="mark an old GraphRun superseded and create a new GraphRun")
     supersede_run.add_argument("old_run_id")
@@ -209,7 +281,10 @@ def main() -> int:
 
     if args.command == "publish-spec":
         product_spec = (root / args.product_spec).resolve() if args.product_spec else None
-        result = publish_change_spec(root, (root / args.change_spec).resolve(), version=args.version, product_spec_path=product_spec)
+        from harness.persistence.atomic import _exclusive_lock
+        with _exclusive_lock(root / ".loop" / "publish"):
+            result = publish_change_spec(root, (root / args.change_spec).resolve(), version=args.version,
+                                         product_spec_path=product_spec, reuse_existing=not args.publish_only)
         if result.issues:
             print("Spec publish failed:")
             for issue in result.issues:
@@ -217,6 +292,8 @@ def main() -> int:
                 print(f"- [{issue.severity}] {issue.code}: {issue.message}{location}")
             return 1
         assert result.path is not None
+        if not args.publish_only:
+            return execute_published(root, result.path)
         print(json.dumps(
             {
                 "snapshot": str(result.path.relative_to(root)),
@@ -270,8 +347,8 @@ def main() -> int:
             return 1
         retry_policy = load_retry_policy((root / args.retry_policy).resolve()) if args.retry_policy else None
         # smoke-flow 保留为无外部模型依赖的 GraphFlow 自检；正式 execute 必须进入生产 Harness。
-        execute_result = DRGExecutor(root, retry_policy=retry_policy).run(state.run_id)
-        if execute_result.issues:
+        execute_result = DRGExecutor(root, retry_policy=retry_policy, execution_mode="mock").run(state.run_id)
+        if execute_result.status != "DONE" or execute_result.issues:
             print("Smoke flow failed at execute:")
             for issue in execute_result.issues:
                 location = f" ({issue.path})" if issue.path else ""
@@ -417,13 +494,24 @@ def main() -> int:
         return 0
 
     if args.command == "execute":
+        from .workflow import RevisionStore
+        active = RevisionStore(root, args.run_id).current()
+        if active and args.retry_policy:
+            print(json.dumps({"error": "bound_policy", "message": "Running policy is pinned; publish a new assembly to change it"}))
+            return 1
         retry_policy = load_retry_policy((root / args.retry_policy).resolve()) if args.retry_policy else None
         executor = _build_production_executor(root, retry_policy)
         result = executor.run(args.run_id, max_steps=args.max_steps)
         # V-11: continue if run() returned RUNNING (retry was scheduled but
         # run() returned instead of continuing the while loop)
-        while result.status == "RUNNING":
+        rounds = 0
+        while result.status == "RUNNING" and not args.max_steps and rounds < 64:
+            state = executor.store.read_state(args.run_id)
+            import time
+            if any(when > time.time() for when in state.runtime.get("retry_due", {}).values()):
+                break
             result = executor.run(args.run_id, max_steps=args.max_steps)
+            rounds += 1
         if result.issues:
             print("DRG execution failed:")
             for issue in result.issues:
@@ -441,10 +529,10 @@ def main() -> int:
             indent=2,
             sort_keys=True,
         ))
-        return 0
+        return execution_exit_code(result.status)
 
     if args.command == "reset-node":
-        result = RetryManager(root).reset_node(args.run_id, args.node_id)
+        result = RetryManager(root).reset_node(args.run_id, args.node_id, reopen=args.reopen)
         if result.issues:
             print("Node reset failed:")
             for issue in result.issues:
@@ -490,7 +578,10 @@ def main() -> int:
         return 0
 
     if args.command == "resume-run":
-        result = DRGExecutor(root).resume_spec_change(args.run_id, (root / args.new_snapshot).resolve())
+        executor = _build_production_executor(root)
+        result = executor.resume_spec_change(args.run_id, (root / args.new_snapshot).resolve())
+        while result.status == "RUNNING":
+            result = executor.run(args.run_id)
         if result.issues:
             print("Resume from AWAITING_SPEC_CHANGE failed:")
             for issue in result.issues:
@@ -508,10 +599,13 @@ def main() -> int:
             indent=2,
             sort_keys=True,
         ))
-        return 0
+        return execution_exit_code(result.status)
 
     if args.command == "resume-human-review":
-        result = DRGExecutor(root).resume_human_review(args.run_id, args.decision, args.reason)
+        executor = _build_production_executor(root)
+        result = executor.resume_human_review(args.run_id, args.decision, args.reason)
+        while result.status == "RUNNING":
+            result = executor.run(args.run_id)
         if result.issues:
             print("Resume from AWAITING_HUMAN failed:")
             for issue in result.issues:
@@ -529,7 +623,7 @@ def main() -> int:
             indent=2,
             sort_keys=True,
         ))
-        return 0
+        return execution_exit_code(result.status)
 
     return 2
 

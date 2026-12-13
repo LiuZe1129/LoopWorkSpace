@@ -258,7 +258,7 @@ def build_snapshot_payload(change_spec: ChangeSpecDraft, version: int, product_s
     return payload
 
 
-def publish_change_spec(root: Path, change_spec_path: Path, version: int = 1, product_spec_path: Path | None = None) -> PublishResult:
+def publish_change_spec(root: Path, change_spec_path: Path, version: int = 1, product_spec_path: Path | None = None, *, reuse_existing: bool = False) -> PublishResult:
     change_spec = load_change_spec(change_spec_path)
     issues = list(change_spec.issues)
     issues.extend(validate_revision_publish_approval(change_spec.payload, change_spec_path).issues)
@@ -289,6 +289,11 @@ def publish_change_spec(root: Path, change_spec_path: Path, version: int = 1, pr
         / "spec-snapshot.json"
     )
     if target.exists():
+        if reuse_existing:
+            existing = load_spec_snapshot(target)
+            candidate = dict(snapshot_payload, published_at=existing.payload.get("published_at"))
+            if not existing.issues and calculate_content_hash(candidate) == existing.content_hash:
+                return PublishResult(target, existing.payload, [])
         return PublishResult(
             path=None,
             payload=snapshot_payload,

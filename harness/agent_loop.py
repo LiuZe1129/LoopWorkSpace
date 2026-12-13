@@ -97,6 +97,12 @@ class AgentLoop:
         resume_from: Checkpoint | None = None,
     ) -> AgentLoopOutcome:
         """执行或恢复多轮循环，位于 Harness Attempt RUNNING 到完成提案的流程环节。"""
+        if task.execution.mode == "command":
+            from .command_execution import CommandExecution
+            return CommandExecution(self).run(
+                task, profile, execution_id=execution_id, attempt_id=attempt_id,
+                sandbox_id=sandbox_id, lease=lease, cancellation=cancellation, resume_from=resume_from,
+            )
         token = cancellation or CancellationToken()
         messages, pending_decision = self._restore_state(resume_from)
         while True:

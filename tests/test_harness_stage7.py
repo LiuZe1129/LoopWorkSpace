@@ -126,8 +126,8 @@ class HarnessStageSevenTests(unittest.TestCase):
         self.assertEqual("FAILED", execution.status.value)
         self.assertEqual("FAILED", attempt.status.value)
 
-    def test_runtime_factory_builds_real_graphflow_handler(self) -> None:
-        """验证生产 RuntimeFactory 将 GraphFlow Handler 接入同一套 Harness 基础设施。"""
+    def test_runtime_factory_builds_workflow_independent_runner(self) -> None:
+        """验证生产 RuntimeFactory 装配不依赖业务 Handler 的 Harness 执行入口。"""
         factory = RuntimeFactory(
             self.root,
             config=RuntimeConfig(docker_image="loop-harness:test"),
@@ -135,7 +135,7 @@ class HarnessStageSevenTests(unittest.TestCase):
             sandbox_runtime=self.runtime,
         )
         assembled = factory.build()
-        self.assertIsNotNone(assembled.handler)
+        self.assertIsNotNone(assembled.runner)
         self.assertIs(assembled.controller, assembled.runner._controller)
 
     def test_stale_lock_file_does_not_block_os_lock(self) -> None:

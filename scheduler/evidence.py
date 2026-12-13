@@ -31,6 +31,13 @@ class EvidenceManifest:
 def generate_evidence_manifest(root: Path, run_id: str, state: RunState | None = None) -> EvidenceManifest:
     store = GraphRunStore(root)
     selected_state = state or store.read_state(run_id)
+    if selected_state.status == "DONE" and selected_state.runtime.get("evidence_manifest"):
+        from .completion import CompletionService
+        from .workflow import RevisionStore
+        from .runs import read_json
+        CompletionService(root, run_id).validate(selected_state.runtime["delivery_receipt"], selected_state, RevisionStore(root, run_id).current())
+        path = store.run_dir(run_id) / "evidence-manifest.json"
+        return EvidenceManifest(path, read_json(path), [])
     artifact_entries = []
     issues: list[ValidationIssue] = []
     seen_artifact_paths: set[str] = set()
@@ -52,10 +59,10 @@ def generate_evidence_manifest(root: Path, run_id: str, state: RunState | None =
             issues.extend(entry_issues)
 
     payload = {
-        "schema_version": "1.0",
+        "schema_version": "1.0" if selected_state.bound_spec else "2.0",
         "run_id": run_id,
-        "spec_id": selected_state.bound_spec.spec_id,
-        "spec_version": selected_state.bound_spec.version,
+        "spec_id": None if selected_state.bound_spec is None else selected_state.bound_spec.spec_id,
+        "spec_version": None if selected_state.bound_spec is None else selected_state.bound_spec.version,
         "generated_at": utc_now(),
         "artifacts": artifact_entries,
         "run_files": run_file_entries,
@@ -82,7 +89,8 @@ def generate_evidence_manifest(root: Path, run_id: str, state: RunState | None =
 
 def validate_evidence_manifest_payload(payload: dict[str, Any]) -> ValidationResult:
     result = ValidationResult(ok=True)
-    for field_name in MANIFEST_REQUIRED_FIELDS:
+    fields = MANIFEST_REQUIRED_FIELDS if payload.get("schema_version") != "2.0" else [f for f in MANIFEST_REQUIRED_FIELDS if f not in {"spec_id", "spec_version"}]
+    for field_name in fields:
         if payload.get(field_name) in (None, ""):
             result.add("evidence_manifest.missing_field", "error", f"missing evidence manifest field: {field_name}")
     for field_name in ["artifacts", "run_files"]:
@@ -135,7 +143,7 @@ def manifest_entry(root: Path, relative_path: str, artifact_type: str, descripti
 def run_file_paths(run_dir: Path) -> list[Path]:
     paths = [
         run_dir / "spec-binding.json",
-        run_dir / "run-state.json",
+        # Run state changes during terminal commit; only hash stable inputs here.
         run_dir / "execution-plan.json",
         run_dir / "execution-graph.json",
         run_dir / "tool-contract-report.json",
@@ -144,4 +152,20 @@ def run_file_paths(run_dir: Path) -> list[Path]:
     design_spec = run_dir / "design-spec.json"
     if design_spec.is_file():
         paths.append(design_spec)
+    if (run_dir / "active-revision.json").is_file():
+        paths.append(run_dir / "active-revision.json")
+        paths.extend(sorted((run_dir / "revisions").glob("*.json")))
+    paths.extend(sorted((run_dir / "transitions").glob("*.json")))
+    pointer = run_dir / "delivery-receipt.json"
+    if pointer.is_file():
+        from .runs import read_json
+        from .path_security import resolve_within
+        paths.append(pointer)
+        receipt_path = resolve_within(run_dir, read_json(pointer)["path"])
+        paths.append(receipt_path)
+        for item in read_json(receipt_path)["deliverables"]:
+            paths.append(resolve_within(run_dir, item["path"]))
+    attempts = run_dir / "node-attempts"
+    if attempts.is_dir():
+        paths.extend(sorted(p for p in attempts.rglob("*") if p.is_file() and not p.name.endswith(".lock")))
     return paths

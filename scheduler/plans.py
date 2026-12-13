@@ -277,7 +277,7 @@ def boundary_agent(boundary_type: str, template_id: str) -> str:
     return implementation_agent(template_id)
 
 
-def refine_plan_from_design_spec(root: Path, run_id: str) -> tuple[bool, ExecutionPlan]:
+def refine_plan_from_design_spec(root: Path, run_id: str, *, persist: bool = True) -> tuple[bool, ExecutionPlan]:
     """Refine ``execution-plan.json`` from ``design-spec.json`` when rich.
 
     Returns ``(refined, plan)``.  When the design spec is not rich or does
@@ -522,7 +522,8 @@ def refine_plan_from_design_spec(root: Path, run_id: str) -> tuple[bool, Executi
     if [i for i in validation.issues if i.severity in ("critical", "error")]:
         return False, plan
 
-    write_json(plan_path, payload)
+    if persist:
+        write_json(plan_path, payload)
     EventLogger(root).append_run(
         run_id,
         "plan_refined_from_design_spec",

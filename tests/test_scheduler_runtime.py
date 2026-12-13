@@ -479,9 +479,10 @@ class SchedulerRuntimeTests(unittest.TestCase):
                 execution_mode="harness",
             ).run("run-001")
 
-            self.assertEqual(result.status, "ESCALATED")
+            self.assertEqual(result.status, "INVALID_HANDLER")
             state = GraphRunStore(root).read_state("run-001")
-            self.assertIn("fail-closed", state.last_error or "")
+            self.assertTrue(any(i.code == "handler.preflight" for i in result.issues))
+            self.assertEqual(state.attempts, {})
             self.assertFalse((GraphRunStore(root).run_dir("run-001") / "artifacts" / "spec_binding_node.json").exists())
 
     def test_host_shell_is_blocked_unless_mock_mode_explicitly_allows_it(self) -> None:
@@ -1014,7 +1015,7 @@ class SchedulerRuntimeTests(unittest.TestCase):
             graph = compile_execution_graph(root, "run-001")
             DRGExecutor(root).run("run-001")
 
-            result = RetryManager(root).reset_node("run-001", "wp-r1_implement")
+            result = RetryManager(root).reset_node("run-001", "wp-r1_implement", reopen=True)
             state = store.read_state("run-001")
             run_dir = root / ".loop" / "runs" / "run-001"
 

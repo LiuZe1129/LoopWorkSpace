@@ -23,9 +23,8 @@ def _exclusive_lock(target: Path, *, timeout_seconds: float = 5.0) -> Iterator[N
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     # Harness 使用 OS 文件锁而不是“锁文件是否存在”作为所有权依据；进程崩溃后内核会自动释放。
     handle = lock_path.open("a+b")
-    if lock_path.stat().st_size == 0:
-        handle.write(b"0")
-        handle.flush()
+    # Windows 支持锁定 EOF 之外的字节。先取得锁，再写入所有者信息，避免另一个
+    # 初始化者向已加锁字节写入，触发 PermissionError 并遗留未关闭的句柄。
     started = time.monotonic()
     while True:
         try:

@@ -1,4 +1,4 @@
-# LoopWorkSpace
+﻿# LoopWorkSpace
 based on loop-engineer software workspace
 
 ## Harness 沙箱配置
@@ -20,6 +20,35 @@ Windows x64 部署包需包含 `bin/loop-appcontainer.exe`。在部署根目录�
 
 随附启动器可从源码重建，命令为
 `g++ -std=c++17 -municode -static -s harness/sandbox/windows_launcher.cpp -ladvapi32 -o bin/loop-appcontainer.exe`。
+
+## 从发布到本地交付
+
+在目标项目根目录运行 `python -m scheduler.main --root . publish-spec <草案路径>`。同一已发布快照重复提交会复用运行。仅需发布快照时可加 `--publish-only`。生产执行需要已配置的 Harness 角色、模型和沙箱。每项自动验收须提供 check 和 expect，缺少规则会产生规格变更请求。
+
+实现任务应生成项目构建输出。默认目录为 dist，可通过快照的 product_shape.build_output 指定项目内的专用目录。最终门禁重新执行验收，部署节点从通过验收的工程快照打包并核对文件哈希。运行达到 DONE 后，本地看板运行详情提供 ZIP 下载。CLI 的退出码 0、1、2 分别表示完成、失败和等待输入（执行及恢复命令）。
+
+当前图是软件交付模板，含固定治理节点和按工作包展开的实现、测试节点。NodeHandler 是接收 run_id、graph、state、node 并返回 NodeExecutionResult 的 Python 可调用对象。生产图用 DeliveryHandlers.bindings() 将具体节点 ID 注册到方法，工作包执行通过 HarnessNodeHandler 对接 Harness。run-state.json 提供 node_states、attempts、active_node 和 generation。终态重开须显式使用 reset-node --reopen；被替换运行保持终止。
+
+### 运行主线
+
+[查看完整生产执行图（含状态转换、返工和恢复路径）](documentation/diagrams/graphflow-production-flow.svg)
+
+```mermaid
+flowchart TD
+    P["发布快照"] --> B["创建或复用运行，生成计划与图"]
+    B --> G["绑定 → 计划 → 计划门禁 → 架构影响与门禁"]
+    G --> D["设计规格 → 设计门禁 → 重编图 → 实施入口"]
+    D --> I["工作包实现"]
+    I --> T["工作包测试"]
+    T -->|实现缺陷，有剩余重试额度| I
+    T -->|还有工作包| I
+    T -->|全部完成| F["最终门禁在 Harness 核验全部规则"]
+    F --> C["符合性检查 → 交付评审"]
+    C --> Z["从验收快照打 ZIP 并核对哈希"]
+    Z --> E["生成证据清单 → DONE → 下载"]
+```
+
+规格缺口转 AWAITING_SPEC_CHANGE；需核对的中断或评审转 AWAITING_HUMAN。人工批准技术任务会重新运行该节点。常规错误按额度重试，耗尽后转 ESCALATED。执行进程停止后，可再次对同一快照执行发布或对运行执行 execute。等待人工和规格修订时使用对应的 resume 命令。
 
 ## Documentation
 
@@ -75,3 +104,4 @@ python -B scripts/check_harness_comments.py
 python -B scripts/check_harness_release_gate.py
 python -B -m unittest discover -s tests -p "test_*.py"
 ```
+

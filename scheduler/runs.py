@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import json
+import threading
+from contextlib import contextmanager
+
+_DISPATCH_OWNERS = threading.local()
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,6 +17,8 @@ from .state import ValidationIssue, ValidationResult
 
 
 RUN_STATUSES = {
+    "CANCELLED",
+    "AWAITING_INPUT",
     "CREATED",
     "BOUND",
     "PLANNING",
@@ -37,9 +43,11 @@ RUN_STATUSES = {
 #   DONE/FAILED/ESCALATED/SUPERSEDED → terminal
 RUN_LEGAL_TRANSITIONS: dict[str, set[str]] = {
     "CREATED": {"BOUND"},
-    "BOUND": {"PLANNING", "RUNNING"},
-    "PLANNING": {"RUNNING", "FAILED"},
-    "RUNNING": {"AWAITING_HUMAN", "AWAITING_SPEC_CHANGE", "DONE", "FAILED", "ESCALATED"},
+    "BOUND": {"PLANNING", "RUNNING", "CANCELLED", "SUPERSEDED", "ESCALATED"},
+    "PLANNING": {"RUNNING", "FAILED", "CANCELLED", "SUPERSEDED", "ESCALATED"},
+    "RUNNING": {"AWAITING_HUMAN", "AWAITING_SPEC_CHANGE", "AWAITING_INPUT", "DONE", "FAILED", "ESCALATED", "CANCELLED", "SUPERSEDED"},
+    "AWAITING_INPUT": {"RUNNING", "ESCALATED", "CANCELLED", "SUPERSEDED"},
+    "CANCELLED": set(),
     "AWAITING_HUMAN": {"RUNNING", "ESCALATED"},
     "AWAITING_SPEC_CHANGE": {"BOUND"},
     "SUPERSEDED": set(),
@@ -72,7 +80,7 @@ class SpecBinding:
 class RunState:
     run_id: str
     status: str
-    bound_spec: SpecRef
+    bound_spec: SpecRef | None
     current_nodes: list[str] = field(default_factory=list)
     completed_nodes: list[str] = field(default_factory=list)
     failed_nodes: list[str] = field(default_factory=list)
@@ -81,11 +89,51 @@ class RunState:
     artifact_refs: list[dict[str, str]] = field(default_factory=list)
     last_error: str | None = None
 
+    active_node: str | None = None
+    attempts: dict[str, int] = field(default_factory=dict)
+    generation: int = 1
+    node_states: dict[str, str] = field(default_factory=dict)
+    state_version: int = 0
+    runtime: dict = field(default_factory=dict)
+
+    def refresh_nodes(self, graph: dict[str, Any]) -> None:
+        """Project the persisted run facts onto the nodes of any DAG."""
+        parents = {node["id"]: set() for node in graph["nodes"]}
+        for edge in graph["edges"]:
+            parents[edge["target"]].add(edge["source"])
+        completed = set(self.completed_nodes)
+        statuses = {}
+        for node, dependencies in parents.items():
+            if node in completed:
+                status = "SUCCEEDED"
+            elif node in self.failed_nodes:
+                status = "FAILED"
+            elif self.status in {"FAILED", "ESCALATED", "SUPERSEDED", "CANCELLED"}:
+                status = "CANCELLED"
+            elif node in self.blocked_nodes and self.status.startswith("AWAITING_"):
+                status = "WAITING_INPUT"
+            elif node in self.runtime.get("retry_due", {}):
+                status = "RETRY_WAIT"
+            elif self.active_node == node:
+                status = "RUNNING"
+            elif dependencies <= completed:
+                status = "READY"
+            else:
+                status = "PENDING"
+            statuses[node] = status
+        self.node_states = statuses
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "run_id": self.run_id,
+            "active_node": self.active_node,
+            "attempts": self.attempts,
+            "generation": self.generation,
+            "node_states": self.node_states,
+            "state_version": self.state_version,
+            "runtime": self.runtime,
             "status": self.status,
-            "bound_spec": self.bound_spec.to_dict(),
+            "bound_spec": None if self.bound_spec is None else self.bound_spec.to_dict(),
             "current_nodes": self.current_nodes,
             "completed_nodes": self.completed_nodes,
             "failed_nodes": self.failed_nodes,
@@ -110,6 +158,21 @@ class GraphRunStore:
     def run_dir(self, run_id: str) -> Path:
         """返回受控 Run 目录，位于 GraphRun 标识转换为持久化路径的执行环节。"""
         return safe_child(self.runs_dir, run_id, "run_id")
+
+    @contextmanager
+    def dispatch_lock(self, run_id: str):
+        from harness.persistence.atomic import _exclusive_lock
+        key = str(self.run_dir(run_id) / "dispatch")
+        held = getattr(_DISPATCH_OWNERS, "held", set())
+        if key in held:
+            yield
+            return
+        with _exclusive_lock(Path(key)):
+            _DISPATCH_OWNERS.held = held | {key}
+            try:
+                yield
+            finally:
+                _DISPATCH_OWNERS.held = held
 
     def create(self, snapshot_path: Path, run_id: str | None = None) -> RunState:
         snapshot = load_spec_snapshot(snapshot_path)
@@ -209,7 +272,7 @@ class GraphRunStore:
         return RunState(
             run_id=payload["run_id"],
             status=payload["status"],
-            bound_spec=SpecRef(
+            bound_spec=None if spec is None else SpecRef(
                 spec_id=spec["spec_id"],
                 version=int(spec["version"]),
                 content_hash=spec["content_hash"],
@@ -222,11 +285,25 @@ class GraphRunStore:
             retry_count=dict(payload.get("retry_count", {}) or {}),
             artifact_refs=list(payload.get("artifact_refs", []) or []),
             last_error=payload.get("last_error"),
+            active_node=payload.get("active_node"),
+            attempts=dict(payload.get("attempts", {})),
+            generation=int(payload.get("generation", 1)),
+            node_states=dict(payload.get("node_states", {})),
+            state_version=int(payload.get("state_version", 0)),
+            runtime=dict(payload.get("runtime", {})),
         )
 
     def write_state(self, state: RunState, snapshot_name: str | None = None) -> None:
         run_dir = self.run_dir(state.run_id)
-        write_json(run_dir / "run-state.json", state.to_dict())
+        graph_path = run_dir / "execution-graph.json"
+        from .workflow import RevisionStore
+        active = RevisionStore(self.root, state.run_id).current()
+        if active:
+            state.refresh_nodes(active["graph"])
+        elif graph_path.is_file():
+            state.refresh_nodes(read_json(graph_path))
+        from harness.persistence.atomic import _atomic_write_json
+        _atomic_write_json(run_dir / "run-state.json", state.to_dict())
         if snapshot_name is not None:
             write_json(run_dir / "state-snapshots" / snapshot_name, state.to_dict())
 

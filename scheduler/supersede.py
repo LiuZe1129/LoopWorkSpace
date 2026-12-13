@@ -25,6 +25,10 @@ class SupersedeManager:
         self.events = EventLogger(root)
 
     def supersede(self, old_run_id: str, new_snapshot_path: Path, new_run_id: str | None = None) -> SupersedeResult:
+        with self.store.dispatch_lock(old_run_id):
+            return self._supersede(old_run_id, new_snapshot_path, new_run_id)
+
+    def _supersede(self, old_run_id, new_snapshot_path, new_run_id):
         old_state = self.store.read_state(old_run_id)
         snapshot = load_spec_snapshot(new_snapshot_path)
         issues = list(snapshot.issues)

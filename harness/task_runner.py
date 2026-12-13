@@ -29,6 +29,7 @@ from .controller import HarnessController
 from .errors import BudgetExceededError, InfrastructureUnavailableError, WorkspaceConflictError, WorkspacePreparationError
 from .errors import AlreadyExistsError
 from .integration import AgentProfile
+from .inputs import load_materials, stage_materials
 from .persistence import ResultStore
 from .sandbox import SandboxArtifactManifest, SandboxManager
 from .validation import DeterministicValidator, ValidationCheck, ValidationReport
@@ -67,9 +68,13 @@ class HarnessTaskRunner:
         profile: AgentProfile,
         *,
         owner_id: str = "harness-task-runner",
+        on_created=None,
         cancellation: CancellationToken | None = None,
     ) -> TaskResult:
         """执行并提交 TaskResult，位于 GraphFlow 节点调用 Harness 的同步主链路。"""
+        if task.agent_profile != profile.to_ref():
+            raise ValueError("Task execution profile does not match loaded profile")
+        materials = load_materials(self.root, task)
         try:
             self._controller.register_task(task)
         except AlreadyExistsError:
@@ -95,6 +100,8 @@ class HarnessTaskRunner:
         changeset: ChangeSet | None = None
         outcome: AgentLoopOutcome
         try:
+            if on_created is not None:
+                on_created(execution, attempt)
             # 源码快照先于 Sandbox 启动，确保 Agent 只修改隔离副本并保留可恢复基线。
             workspace_session = self._workspaces.prepare(
                 task,
@@ -109,6 +116,14 @@ class HarnessTaskRunner:
                     attempt_id=attempt.attempt_id,
                     payload={"snapshot_id": workspace_session.snapshot_id},
                 )
+            inputs = stage_materials(
+                self.root, self._sandboxes.workspace_path(execution.execution_id, attempt.attempt_id),
+                execution.execution_id, materials,
+            )
+            self._controller.event_store.append(
+                execution.execution_id, "inputs.staged", attempt_id=attempt.attempt_id,
+                payload={"inputs": inputs, "execution_mode": task.execution.mode, "task_type": task.task_type},
+            )
             execution, attempt = self._controller.start_execution(
                 execution.execution_id,
                 lease,
@@ -283,6 +298,8 @@ class HarnessTaskRunner:
         """从已提交 Checkpoint 继续真实 Agent Loop，位于 Reconciler 判定可恢复后的执行入口。"""
         execution = self._controller.task_store.load_execution(execution_id)
         task = self._controller.task_store.load_task(execution.task_id)
+        if task.agent_profile != profile.to_ref():
+            raise ValueError("Task execution profile does not match loaded profile")
         if execution.active_attempt_id is None:
             raise RuntimeError("resumable Execution is missing active Attempt")
         attempt_id = execution.active_attempt_id
@@ -477,6 +494,8 @@ class HarnessTaskRunner:
             "Task completed and validated" if passed else outcome.error_message or "Task failed"
         ))
         failure_kind = None if passed else self._failure_kind(outcome, report)
+        if failure_kind == "model" and task.execution.mode == "command":
+            failure_kind = "execution"
         return TaskResult(
             task_id=task.task_id,
             execution_id=attempt.execution_id,
@@ -502,6 +521,12 @@ class HarnessTaskRunner:
                 "policy": task.version_set.get("policy", "mvp-policy-v1"),
                 "runtime": type(self._sandboxes).__name__,
                 "workspace_snapshot": "none" if changeset is None else changeset.snapshot_id,
+                "source_kind": task.source_ref.kind if task.source_ref else ("graphflow" if task.graph_run_id else "standalone"),
+                "source_ref": task.source_ref.ref if task.source_ref else (f"{task.graph_run_id}/{task.node_id}" if task.graph_run_id else task.task_id),
+                "execution_mode": task.execution.mode,
+                "execution_version": task.execution.version,
+                "task_type": task.task_type,
+                "payload_version": task.payload_version,
                 "harness": "mvp-0.7",
                 "task_result_schema": "1.0",
             },
@@ -552,6 +577,9 @@ class HarnessTaskRunner:
         changeset: ChangeSet | None = None,
     ) -> tuple[EvidenceRef, ...]:
         refs: list[EvidenceRef] = []
+        inputs_path = self.root / ".loop" / "harness" / "executions" / execution_id / "inputs.json"
+        if inputs_path.is_file():
+            refs.append(self._evidence("input-manifest", inputs_path, "Input material hashes and sandbox paths"))
         if validation_path is not None:
             refs.append(self._evidence("validation-report", validation_path, "确定性验收报告"))
         if manifest is not None:
@@ -587,6 +615,10 @@ class HarnessTaskRunner:
 
     @staticmethod
     def _failure_kind(outcome: AgentLoopOutcome, report: ValidationReport | None) -> str:
+        if outcome.error_code in {"task_not_authorized", "agent_not_authorized", "platform_not_authorized", "approval_required"}:
+            return "policy"
+        if outcome.error_code in {"command_failed", "command_exit_nonzero"}:
+            return "execution"
         if outcome.error_code == "workspace_conflict":
             return "workspace_conflict"
         if outcome.error_code in {"infrastructure_unavailable", "InfrastructureUnavailableError"}:

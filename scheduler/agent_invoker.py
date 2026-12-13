@@ -22,9 +22,11 @@ def build_agent_context_pack(
     graph: dict[str, Any],
     state: RunState,
     node_payload: dict[str, Any],
+    *, contracts=None,
 ) -> AgentContextPack:
+    contracts = DEFAULT_TOOL_CONTRACTS if contracts is None else contracts
     agent = str(node_payload.get("agent", ""))
-    contract = DEFAULT_TOOL_CONTRACTS.get(agent)
+    contract = contracts.get(agent)
     if contract is None:
         return AgentContextPack(
             path=None,
@@ -53,10 +55,10 @@ def build_agent_context_pack(
             "acceptance_criteria": list(node_payload.get("acceptance_criteria", []) or []),
             "work_package_id": node_payload.get("work_package_id"),
         },
-        "bound_spec": state.bound_spec.to_dict(),
+        "bound_spec": None if state.bound_spec is None else state.bound_spec.to_dict(),
         "contract": render_contract(contract, run_id),
         "input_refs": {
-            "spec_snapshot": state.bound_spec.snapshot_uri,
+            "spec_snapshot": None if state.bound_spec is None else state.bound_spec.snapshot_uri,
             "run_state": relative_to_root(root, run_dir / "run-state.json"),
             "execution_plan": relative_to_root(root, run_dir / "execution-plan.json"),
             "execution_graph": relative_to_root(root, run_dir / "execution-graph.json"),

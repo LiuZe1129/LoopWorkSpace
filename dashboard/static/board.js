@@ -1,7 +1,7 @@
 "use strict";
 const el = id => document.getElementById(id);
 const escape = value => String(value ?? "").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
-const labels = {BOUND:"规格已绑定",RUNNING:"运行中",PLANNING:"规划中",CREATED:"已创建",SUPERSEDED:"已被替代",DONE:"已交付",FAILED:"失败",ESCALATED:"已升级",AWAITING_HUMAN:"待人工确认",AWAITING_SPEC_CHANGE:"待规格变更",pending:"待执行",done:"完成",failed:"失败",current:"当前节点",blocked:"阻塞",PASS:"通过",FAIL:"失败",UNVERIFIED:"未验证",PENDING:"待评估"};
+const labels = {READY:"已就绪",SUCCEEDED:"成功",CANCELLED:"已取消",WAITING_INPUT:"等待输入",AWAITING_INPUT:"等待输入",RETRY_WAIT:"等待重试",BOUND:"规格已绑定",RUNNING:"运行中",PLANNING:"规划中",CREATED:"已创建",SUPERSEDED:"已被替代",DONE:"已交付",FAILED:"失败",ESCALATED:"已升级",AWAITING_HUMAN:"待人工确认",AWAITING_SPEC_CHANGE:"待规格变更",pending:"待执行",done:"完成",failed:"失败",current:"当前节点",blocked:"阻塞",PASS:"通过",FAIL:"失败",UNVERIFIED:"未验证",PENDING:"待评估"};
 const tone = s => ({DONE:"done",PASS:"done",FAILED:"failed",FAIL:"failed",RUNNING:"current",ESCALATED:"blocked",BOUND:"current",done:"done",failed:"failed",blocked:"blocked",current:"current"}[s] || "");
 const pill = s => `<span class="pill ${tone(s)}">${escape(labels[s] || s)}</span>`;
 const empty = s => `<p class="empty">${escape(s)}</p>`;
@@ -27,16 +27,17 @@ function list(){
   el("tasks").innerHTML=shown.map(t=>`<button class="task" data-task="${escape(key(t))}" aria-current="${key(t)===selected}"><strong>${escape(t.title)}</strong><span>${escape(t.project)} · ${escape(brief(t))}</span></button>`).join("") || empty(q?"没有匹配的任务":"尚无任务记录");
 }
 function phase(n){
+  if(Number.isInteger(n.phase_index)) return n.phase_index;
   if(n.id==="spec_binding_node") return 0;
   if(n.work_package_id || n.id==="implementation_drg_node") return 2;
   if(["final_gate_node","conformance_node","delivery_review_node","deploy_node","done_node"].includes(n.id)) return 3;
   if(["planning_node","plan_gate_node","architecture_impact_node","architecture_gate_node","design_spec_node","design_gate_node","drg_compile_node"].includes(n.id)) return 1;
   return -1;
 }
-const phaseNames=["规格绑定","规划设计","实施测试","验收交付"];
+let phaseNames=["规格绑定","规划设计","实施测试","验收交付"];
 function currentPhase(r){
   const relevant=r?.nodes.filter(n=>["current","done","failed"].includes(n.status)) || [];
-  return Math.max(r?.status==="DONE"?3:r?.status==="BOUND"?0:r?.status==="PLANNING"?1:-1,...relevant.map(phase));
+  return Math.max(r?.status==="DONE"?phaseNames.length-1:r?.status==="BOUND"?0:r?.status==="PLANNING"?1:-1,...relevant.map(phase));
 }
 function stages(r,now,view){
   return `<ol class="stages">${phaseNames.map((s,i)=>{
@@ -71,7 +72,7 @@ function phasePanel(run,view,rows,items){
   const grouped=new Set(view===2 ? run?.packages.map(p=>p.id) : []);
   const buttons=nodes.filter(n=>!grouped.has(n.work_package_id)).map(n=>
     `<button class="phase-node" data-node="${escape(n.id)}" aria-pressed="${n.id===nodeId}">${statusDot(n.status)}<span>${escape(nodeName(n,run))}</span></button>`).join("");
-  if(view===2){
+  if(view===2 && !run?.workflow){
     return `<section id="phase-panel" aria-label="实施测试">${packageMatrix(run,rows,items)}
       ${buttons?`<details class="record"><summary>其他实施节点</summary>${buttons}</details>`:""}</section>`;
   }
@@ -286,7 +287,7 @@ function inspector(r,n,item){
     }
     itemHeader+=linked.length>1?`<label>执行节点 <select id="linkedNode">${linked.map(node=>`<option value="${escape(node.id)}" ${n===node?"selected":""}>${escape(node.label || node.id)}</option>`).join("")}</select></label>`:"<h3>关联执行节点</h3>";
   }else if(!n){
-    pane.innerHTML=`<h2>运行详情</h2>${r?`<p class="meta">${escape(r.id)}</p>${pill(r.status)}<h3>最近运行事件</h3>${events(r.events,r)}`:empty("此规格尚无关联的 GraphRun。")}`;
+    pane.innerHTML=`<h2>运行详情</h2>${r?`<p class="meta">${escape(r.id)}</p>${pill(r.status)}${r.deliveries?.length ? r.deliveries.map(d=>`<p><a href="/api/delivery?run=${encodeURIComponent(r.id)}&delivery=${encodeURIComponent(d.id)}" download>下载 ${escape(d.filename)}</a></p>`).join("") : r.downloadable ? `<p><a href="/api/delivery?run=${encodeURIComponent(r.id)}" download>下载交付物</a></p>` : ""}<h3>最近运行事件</h3>${events(r.events,r)}`:empty("此规格尚无关联的 GraphRun。")}`;
     return;
   }
   const history=n.executions, ex=history.find(x=>x.execution_id===executionId) || history[0];
@@ -294,7 +295,7 @@ function inspector(r,n,item){
   const message=ex ? ex.result?.error_message || ex.last_error || ex.result?.summary : a?.error || a?.summary;
   const refs=ex?.evidence || [];
   const checks=ex ? ex.checks : a?.checks;
-  pane.innerHTML=`${itemHeader || `<h2>${ex?"Harness 执行详情":"节点详情"}</h2><button data-overview="run">返回运行详情</button><h3>${escape(nodeName(n,r))}</h3>`}<p class="code">节点编号 ${escape(n.id)}</p>${pill(n.status)}
+  pane.innerHTML=`${itemHeader || `<h2>${ex?"Harness 执行详情":"节点详情"}</h2><button data-overview="run">返回运行详情</button><h3>${escape(nodeName(n,r))}</h3>`}<p class="code">节点编号 ${escape(n.id)}</p>${pill(n.lifecycle || n.status)}${n.attempt ? `<span class="meta">第 ${escape(n.attempt)} 次执行</span>` : ""}
     <p class="meta">执行者 ${escape(ex?.agent || n.agent || a?.agent || "尚未记录")}</p>
     ${ex?`<label>执行记录 <select id="execution">${history.map(x=>`<option value="${escape(x.execution_id)}" ${x===ex?"selected":""}>${escape(x.execution_id)}</option>`).join("")}</select></label>
     <p class="meta">${escape(stateText(ex.status))} · ${ex.attempt_ids?.length || 0} 次尝试</p>`:empty("该节点尚无 Harness 执行记录。")}
@@ -313,6 +314,7 @@ function render(){
   const opts=options(t), opt=opts.find(o=>o.key===versionKey) || opts[0];
   versionKey=opt.key;
   const r=opt.run, rows=r?.acceptance || opt.spec?.acceptance || [];
+  phaseNames=r?.phases?.length ? r.phases.map(p=>p.label) : ["规格绑定","规划设计","实施测试","验收交付"];
   const node=r?.nodes.find(n=>n.id===nodeId);
   const now=currentPhase(r);
   const view=openPhase ?? Math.max(0,now);

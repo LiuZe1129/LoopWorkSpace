@@ -1,0 +1,69 @@
+sequenceDiagram
+    autonumber
+    actor U as 调用方
+    participant P as 发布入口与服务
+    participant K as 工作流包
+    participant S as 持久化存储
+    participant W as Worker 与生命周期引擎
+    participant H as Harness 执行层
+    participant D as 验收与交付服务
+    participant Q as 查询与下载入口
+
+    U->>P: publish 请求（工作流 ID、版本、业务输入）
+    P->>K: prepare 输入，取得定义、装配和验收引用
+    K-->>P: PublicationSpec
+    P->>P: 编图、绑定处理器并预检
+    break 请求或预检不通过
+        P-->>U: 返回发布错误
+    end
+    alt 新发布
+        P->>S: 写 PREPARED，安装运行和图修订，提交 ACCEPTED
+    else 重复发布
+        P->>S: 按发布身份核对并复用已有运行
+    end
+    P-->>U: 返回 publication_id、run_id 和受理状态
+
+    Note over S,W: 异步模式需要运行中的 Worker。publish --execute 也可在调用内推进同一引擎。
+    W->>S: 恢复未完成的 PREPARED 安装，扫描运行，锁定并恢复状态
+    loop 每次可推进时，按当前图选择一个就绪节点
+        W->>S: 记录领取事件、节点尝试和输入快照
+        W->>K: 按绑定的 HandlerRef 分派 NodeContext
+        alt 处理器直接执行
+            K->>K: 处理输入并生成结果
+        else 处理器显式委托
+            K->>H: 构造并提交 Task，关联本次节点尝试
+            H->>H: Agent 或命令执行，校验结果
+            H-->>K: TaskResult 与执行证据
+        end
+        K-->>W: NodeResult、产物引用或结构化错误
+        alt 节点成功
+            W->>S: 核对成功回执和快照，提交 node_completed
+        else 可重试或有声明的返工目标，且预算允许
+            W->>S: 记录重试目标与到期时间，到期后重新调度
+        else 需要输入或中断后执行结果待对账
+            W->>S: 提交 AWAITING_INPUT，保存等待条件和 wait_id
+            Note over U,W: 通过恢复入口提交材料或对账证据，校验通过后继续。等待到期可升级。
+        end
+        break 不可恢复、重试耗尽或触发终止条件
+            W->>S: 提交对应终态和原因，调用方可查询
+        end
+    end
+    Note over S,W: 所有必需节点完成且终节点已满足，进入验收。
+    W->>D: 请求最终验收与本地交付
+    D->>K: 调用绑定的 completion_ref，读取有效成功尝试
+    K-->>D: 验收项与交付文件声明
+    alt 验收、导出和证据校验均成功
+        D->>S: 从快照导出文件，核对哈希并保存交付回执
+        D-->>W: 返回回执引用
+        W->>S: 生成证据清单，固定哈希，提交 DONE
+    else 验收、交付失败或证据存在问题
+        W->>S: 提交 ESCALATED 与失败原因
+    end
+    U->>Q: 用 run_id 查询状态与结果
+    Q->>S: 读取运行状态、等待条件或交付信息
+    Q-->>U: 返回当前进度、终态或可下载交付项
+    opt 请求下载已完成运行的交付项
+        U->>Q: GET /api/delivery?run=RUN_ID&delivery=DELIVERY_ID
+        Q->>S: 复核 DONE、回执、证据和文件哈希
+        Q-->>U: 核验通过返回文件，否则返回下载错误
+    end

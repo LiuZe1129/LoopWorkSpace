@@ -1,0 +1,107 @@
+flowchart TB
+  classDef local fill:#eef3f8,stroke:#8799ad,color:#172b44;
+  classDef delegated fill:#e9f2ff,stroke:#3578ca,color:#123f78;
+  classDef store fill:#f1ecff,stroke:#8768b0,color:#3e2b60;
+  classDef wait fill:#fff4df,stroke:#c88e31,color:#714b0b;
+  classDef good fill:#e5f5ed,stroke:#3e936b,color:#18583a;
+  classDef bad fill:#fdeeee,stroke:#c75e5e,color:#812d2d;
+
+  subgraph PUB["一、发布与固定运行身份（通用控制层）"]
+    U["发布需求<br/>软件：publish-spec<br/>通用：publication_cli + 工作流包"]
+    INPUT["工作流包输入适配<br/>SPEC / 材料 / 业务输入"]
+    PRE["预检：输入、图、HandlerRef、权限<br/>固定 WorkflowRef / Assembly / Profile"]
+    PREP["持久化发布 PREPARED<br/>完整候选数据 + 幂等身份"]
+    INSTALL["安装 Run=BOUND<br/>计划 / 图 / 绑定快照<br/>原子切换活动 GraphRevision"]
+    ACK["发布 ACCEPTED<br/>已可靠受理；尚未完成"]
+    U --> INPUT --> PRE --> PREP --> INSTALL --> ACK
+    PRE -->|不合法；未受理| REJECT["返回明确错误"]
+  end
+  subgraph CORE["二、通用调度与状态控制（贯穿每个节点）"]
+    WORKER["worker / 当前 CLI 推进入口<br/>先恢复 PREPARED，再推进运行"]
+    LOCK["运行锁 + 状态版本检查<br/>按原绑定加载处理器与策略"]
+    CLAIM["依赖满足：PENDING → READY<br/>持久化领取：RUNNING + NodeAttempt"]
+    DISPATCH["输入快照 + 精确 HandlerRef<br/>统一调用处理器"]
+    RESULT["核验 NodeResult 与产物快照<br/>回执：result_ready → committing → committed"]
+    WORKER --> LOCK --> CLAIM --> DISPATCH
+    RESULT -->|提交成功；重新计算就绪节点| CLAIM
+  end
+  ACK --> WORKER
+  PREP -.中断后恢复安装.-> WORKER
+
+  subgraph SW["三、软件生产图 software-delivery 2.0.0（业务依赖链；逐节点由控制层调度）"]
+    B["spec_binding_node<br/>核对 SPEC 绑定"]
+    P["planning_node<br/>计划覆盖与可执行验收条件"]
+    PG["plan_gate_node<br/>计划门禁"]
+    A["architecture_impact_node<br/>架构影响记录"]
+    AG["architecture_gate_node<br/>架构门禁"]
+    DS["design_spec_node<br/>生成设计规格（当前最小设计）"]
+    DG["design_gate_node<br/>设计门禁"]
+    C["drg_compile_node<br/>按设计细化计划与重编图（必要时）"]
+    IE["implementation_drg_node<br/>实施入口与工作包检查"]
+    IM["wp-k_implement<br/>实现任务｜委托 Harness"]
+    T["wp-k_test<br/>验证任务｜委托 Harness"]
+    NEXT{"还有下一个工作包？<br/>此处为图示判断，不是实际节点"}
+    FG["final_gate_node<br/>最终验收｜委托 Harness"]
+    CF["conformance_node<br/>SPEC—实现—证据符合性"]
+    RV["delivery_review_node<br/>交付审核"]
+    DP["deploy_node<br/>核对已验收构建快照，生成本地 ZIP"]
+    DM["done_node<br/>终结标记；不提交 Run=DONE"]
+    B --> P --> PG --> A --> AG --> DS --> DG --> C --> IE --> IM --> T --> NEXT
+    NEXT -->|是；按计划进入下一工作包| IM
+    NEXT -->|否| FG --> CF --> RV --> DP --> DM
+  end
+  DISPATCH -.每次只调用当前被领取节点.-> B
+  subgraph H["四、Harness 执行层（业务处理器显式委托）"]
+    TB["SoftwareTaskBuilder<br/>Task + 固定 Profile + 权限 + 验收"]
+    EX["创建 TaskExecution / Attempt<br/>沙箱启动前关联 NodeAttempt"]
+    RUN["AgentLoop / 工具与沙箱 / 验证器<br/>执行层内部管理尝试"]
+    HR["TaskResult → NodeResult<br/>执行引用、错误分类、验收证据"]
+    TB --> EX --> RUN --> HR
+  end
+  IM -.下发 Task.-> TB
+  T -.下发 Task.-> TB
+  FG -.下发 Task.-> TB
+  HR --> RESULT
+  DISPATCH -.确定性处理器直接返回.-> RESULT
+
+  subgraph FIN["五、业务验收与本地交付（全部必要节点完成后）"]
+    AC["completion_ref 精确版本实现<br/>核对当前 SPEC、有效尝试与验收结论"]
+    EXPORT["只从成功回执的产物快照导出<br/>deliveries/交付身份/文件"]
+    RECEIPT["持久化交付回执 + 原子切换指针"]
+    EVID["证据清单 + 清单哈希<br/>缺失或过期证据阻止完成"]
+    DONE["统一提交 Run=DONE"]
+    DOWNLOAD["看板 / 下载<br/>再次校验当前回执、证据与文件哈希"]
+    AC --> EXPORT --> RECEIPT --> EVID --> DONE --> DOWNLOAD
+  end
+  DM -->|全部必要节点与终结节点成功| AC
+
+  subgraph ERR["六、异常与恢复（统一机制；不能绕过业务条件）"]
+    E{"结构化错误 / 等待 / 中断"}
+    RETRY["预算内重试<br/>RETRY_WAIT → 到期 READY<br/>创建新 NodeAttempt"]
+    REWORK["策略声明返工目标<br/>撤销目标及下游有效结果<br/>保留历史尝试与快照"]
+    WAIT["Run=AWAITING_INPUT<br/>原因、责任方、解除条件、期限"]
+    REC["在途执行对账<br/>核验已关联 Harness 回执"]
+    ESC["ESCALATED<br/>预算耗尽、不可重试、超时、验收交付失败"]
+    E -->|可重试且预算未耗尽| RETRY
+    E -->|允许返工| REWORK
+    E -->|缺资料 / 审批 / 规格变更| WAIT
+    E -->|结果不明| REC
+    E -->|不可重试或预算耗尽| ESC
+    RETRY --> WORKER
+    REWORK --> WORKER
+    WAIT -->|对应条件满足；重新执行节点| WORKER
+    WAIT -->|拒绝 / 到期| ESC
+    REC -->|可信结果已确认；不重复下发| RESULT
+    REC -->|结果仍不明| WAIT
+  end
+  RESULT -->|失败或等待| E
+  T -.验证失败且策略授权：返工本工作包实现.-> REWORK
+  AC -->|业务验收失败| ESC
+  EVID -->|证据不满足| ESC
+  DOWNLOAD -->|证据被修改；阻止下载| INVALID["INVALID_EVIDENCE / 下载拒绝<br/>保留历史 DONE，不伪造新交付"]
+  class B,P,PG,A,AG,DS,DG,C,IE,CF,RV,DP,DM,INPUT,PRE,LOCK,CLAIM,DISPATCH,AC local;
+  class IM,T,FG,TB,EX,RUN,HR delegated;
+  class PREP,INSTALL,RESULT,RECEIPT,EVID store;
+  class ACK,DONE,DOWNLOAD good;
+  class RETRY,REWORK,WAIT,REC wait;
+  class REJECT,ESC,INVALID bad;

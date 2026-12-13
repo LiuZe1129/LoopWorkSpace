@@ -11,24 +11,8 @@ from .runs import GraphRunStore, read_json, write_json
 from .state import ValidationIssue, ValidationResult
 
 
-@dataclass(frozen=True)
-class ToolContract:
-    agent: str
-    node_types: set[str]
-    allowed_tools: list[str]
-    read_paths: list[str]
-    write_paths: list[str]
-    artifact_types: set[str]
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "agent": self.agent,
-            "node_types": sorted(self.node_types),
-            "allowed_tools": self.allowed_tools,
-            "read_paths": self.read_paths,
-            "write_paths": self.write_paths,
-            "artifact_types": sorted(self.artifact_types),
-        }
+from .role_contracts import ToolContract
+from .workflows.software.contracts import DEFAULT_TOOL_CONTRACTS, NODE_TYPE_ARTIFACT_TYPES
 
 
 @dataclass(frozen=True)
@@ -38,104 +22,14 @@ class ToolContractReport:
     issues: list[ValidationIssue] = field(default_factory=list)
 
 
-NODE_TYPE_ARTIFACT_TYPES = {
-    "governance": {"node-result"},
-    "plan_gate": {"gate-result"},
-    "architecture": {"node-result"},
-    "compiler": {"node-result"},
-    "implementation": {"node-result"},
-    "test": {"test-result"},
-    "gate": {"gate-result"},
-    "review": {"review-result"},
-    "deploy": {"deploy-result"},
-    "conformance": {"conformance-report"},
-}
-
-
-DEFAULT_TOOL_CONTRACTS: dict[str, ToolContract] = {
-    "gate-auto": ToolContract(
-        agent="gate-auto",
-        node_types={"governance", "plan_gate", "compiler", "gate", "conformance"},
-        allowed_tools=["read_json", "write_json", "shell_check", "artifact_register"],
-        read_paths=["specs/**", ".loop/runs/{run_id}/**", ".loop/memory/**"],
-        write_paths=[".loop/runs/{run_id}/artifacts/**", ".loop/runs/{run_id}/*.json"],
-        artifact_types={"node-result", "gate-result", "conformance-report"},
-    ),
-    "orchestrator-llm": ToolContract(
-        agent="orchestrator-llm",
-        node_types={"governance"},
-        allowed_tools=["read_json", "write_json", "llm_plan"],
-        read_paths=["specs/**", ".loop/runs/{run_id}/**", ".loop/context.md", ".loop/memory/**"],
-        write_paths=[".loop/runs/{run_id}/artifacts/**"],
-        artifact_types={"node-result"},
-    ),
-    "architect-agent": ToolContract(
-        agent="architect-agent",
-        node_types={"architecture"},
-        allowed_tools=["read_json", "write_json", "llm_architecture"],
-        read_paths=["specs/**", ".loop/runs/{run_id}/**", "shared/**", "doc/**", ".loop/memory/**"],
-        write_paths=[".loop/runs/{run_id}/artifacts/**", "shared/**"],
-        artifact_types={"node-result"},
-    ),
-    "backend-dev": ToolContract(
-        agent="backend-dev",
-        node_types={"implementation"},
-        allowed_tools=["read_json", "code_edit", "shell_test", "write_json"],
-        read_paths=["specs/**", ".loop/runs/{run_id}/**", "projects/**", "shared/**", ".loop/memory/**"],
-        write_paths=["projects/**", "shared/**", ".loop/runs/{run_id}/artifacts/**"],
-        artifact_types={"node-result"},
-    ),
-    "frontend-dev": ToolContract(
-        agent="frontend-dev",
-        node_types={"implementation"},
-        allowed_tools=["read_json", "code_edit", "shell_test", "write_json"],
-        read_paths=["specs/**", ".loop/runs/{run_id}/**", "projects/**", "shared/**", ".loop/memory/**"],
-        write_paths=["projects/**", "shared/**", ".loop/runs/{run_id}/artifacts/**"],
-        artifact_types={"node-result"},
-    ),
-    "client-dev": ToolContract(
-        agent="client-dev",
-        node_types={"implementation"},
-        allowed_tools=["read_json", "code_edit", "shell_test", "write_json"],
-        read_paths=["specs/**", ".loop/runs/{run_id}/**", "projects/**", "shared/**", ".loop/memory/**"],
-        write_paths=["projects/**", "shared/**", ".loop/runs/{run_id}/artifacts/**"],
-        artifact_types={"node-result"},
-    ),
-    "test-agent": ToolContract(
-        agent="test-agent",
-        node_types={"test"},
-        allowed_tools=["read_json", "shell_test", "write_json"],
-        read_paths=["specs/**", ".loop/runs/{run_id}/**", "projects/**", "shared/**"],
-        write_paths=[".loop/runs/{run_id}/artifacts/**"],
-        artifact_types={"test-result"},
-    ),
-    "review-agent": ToolContract(
-        agent="review-agent",
-        node_types={"review"},
-        allowed_tools=["read_json", "llm_review", "write_json"],
-        read_paths=["specs/**", ".loop/runs/{run_id}/**", "projects/**", "shared/**", ".loop/memory/**"],
-        write_paths=[".loop/runs/{run_id}/artifacts/**"],
-        artifact_types={"review-result"},
-    ),
-    "devops-agent": ToolContract(
-        agent="devops-agent",
-        node_types={"deploy"},
-        allowed_tools=["read_json", "shell_deploy", "write_json"],
-        read_paths=["specs/**", ".loop/runs/{run_id}/**", "projects/**", "shared/**"],
-        write_paths=[".loop/runs/{run_id}/artifacts/**"],
-        artifact_types={"deploy-result"},
-    ),
-}
-
-
-def generate_tool_contract_report(root: Path, run_id: str, graph: dict[str, Any] | None = None) -> ToolContractReport:
+def generate_tool_contract_report(root: Path, run_id: str, graph: dict[str, Any] | None = None, *, contracts=None, artifact_types=None) -> ToolContractReport:
     store = GraphRunStore(root)
     graph_payload = graph or read_json(store.run_dir(run_id) / "execution-graph.json")
-    validation = validate_tool_contracts(graph_payload, run_id)
+    validation = validate_tool_contracts(graph_payload, run_id, contracts=contracts, artifact_types=artifact_types)
     payload = {
         "schema_version": "1.0",
         "run_id": run_id,
-        "nodes": node_contract_entries(graph_payload, run_id),
+        "nodes": node_contract_entries(graph_payload, run_id, contracts=contracts, artifact_types=artifact_types),
         "issues": [issue_to_dict(issue) for issue in validation.issues],
         "overall": "PASS" if validation.ok else "FAIL",
     }
@@ -149,9 +43,11 @@ def generate_tool_contract_report(root: Path, run_id: str, graph: dict[str, Any]
     return ToolContractReport(path=path, payload=payload, issues=validation.issues)
 
 
-def validate_tool_contracts(graph: dict[str, Any], run_id: str) -> ValidationResult:
+def validate_tool_contracts(graph: dict[str, Any], run_id: str, *, contracts=None, artifact_types=None) -> ValidationResult:
+    contracts = DEFAULT_TOOL_CONTRACTS if contracts is None else contracts
+    artifact_types = NODE_TYPE_ARTIFACT_TYPES if artifact_types is None else artifact_types
     result = ValidationResult(ok=True)
-    validate_contract_definitions(result)
+    validate_contract_definitions(result, contracts=contracts)
     for item in graph.get("nodes", []) or []:
         if not isinstance(item, dict):
             result.add("tool_contract.invalid_node", "critical", "execution graph node must be an object")
@@ -159,7 +55,7 @@ def validate_tool_contracts(graph: dict[str, Any], run_id: str) -> ValidationRes
         node_id = str(item.get("id", ""))
         node_type = str(item.get("type", ""))
         agent = str(item.get("agent", ""))
-        contract = DEFAULT_TOOL_CONTRACTS.get(agent)
+        contract = contracts.get(agent)
         if not contract:
             result.add("tool_contract.unknown_agent", "critical", f"no tool contract registered for agent: {agent}", node_id)
             continue
@@ -170,7 +66,7 @@ def validate_tool_contracts(graph: dict[str, Any], run_id: str) -> ValidationRes
                 f"{agent} is not allowed to execute node type: {node_type}",
                 node_id,
             )
-        required_artifacts = NODE_TYPE_ARTIFACT_TYPES.get(node_type, set())
+        required_artifacts = artifact_types.get(node_type, set())
         missing_artifacts = sorted(required_artifacts - contract.artifact_types)
         if missing_artifacts:
             result.add(
@@ -195,17 +91,20 @@ def validate_node_result_artifacts(
     run_id: str,
     node_payload: dict[str, Any],
     artifacts: list[dict[str, str]],
+    *, contracts=None, artifact_types=None, required_types=None,
 ) -> ValidationResult:
     """校验 Handler 返回的 Artifact，位于 Harness TaskResult 回写 GraphFlow 前的边界。
 
     当前阶段验证类型、声明路径、授权模式和真实文件位置；后续 Harness ArtifactStore
     会补充内容哈希、版本闭包与 execution_id 关联。
     """
+    contracts = DEFAULT_TOOL_CONTRACTS if contracts is None else contracts
+    artifact_types = NODE_TYPE_ARTIFACT_TYPES if artifact_types is None else artifact_types
     result = ValidationResult(ok=True)
     node_id = str(node_payload.get("id", ""))
     node_type = str(node_payload.get("type", ""))
     agent = str(node_payload.get("agent", ""))
-    contract = DEFAULT_TOOL_CONTRACTS.get(agent)
+    contract = contracts.get(agent)
     if contract is None:
         result.add("handler_result.unknown_agent", "critical", f"no tool contract registered for agent: {agent}", node_id)
         return result
@@ -213,7 +112,7 @@ def validate_node_result_artifacts(
         result.add("handler_result.node_type_not_allowed", "critical", f"{agent} is not allowed to execute node type: {node_type}", node_id)
 
     returned_types = {artifact.get("type") for artifact in artifacts if isinstance(artifact, dict)}
-    required_types = NODE_TYPE_ARTIFACT_TYPES.get(node_type, set())
+    required_types = set(required_types) if required_types is not None else artifact_types.get(node_type, set())
     missing_required = sorted(required_types - returned_types)
     if missing_required:
         result.add(
@@ -277,8 +176,9 @@ def validate_node_result_artifacts(
     return result
 
 
-def validate_contract_definitions(result: ValidationResult) -> None:
-    for agent, contract in DEFAULT_TOOL_CONTRACTS.items():
+def validate_contract_definitions(result: ValidationResult, *, contracts=None) -> None:
+    contracts = DEFAULT_TOOL_CONTRACTS if contracts is None else contracts
+    for agent, contract in contracts.items():
         if contract.agent != agent:
             result.add("tool_contract.agent_key_mismatch", "critical", f"contract key does not match agent: {agent}")
         if not contract.allowed_tools:
@@ -294,14 +194,16 @@ def validate_contract_definitions(result: ValidationResult) -> None:
                 result.add("tool_contract.unsafe_write_path", "critical", f"{agent} has unsafe write path: {path}")
 
 
-def node_contract_entries(graph: dict[str, Any], run_id: str) -> list[dict[str, Any]]:
+def node_contract_entries(graph: dict[str, Any], run_id: str, *, contracts=None, artifact_types=None) -> list[dict[str, Any]]:
+    contracts = DEFAULT_TOOL_CONTRACTS if contracts is None else contracts
+    artifact_types = NODE_TYPE_ARTIFACT_TYPES if artifact_types is None else artifact_types
     entries = []
     for item in graph.get("nodes", []) or []:
         if not isinstance(item, dict):
             continue
         agent = str(item.get("agent", ""))
-        contract = DEFAULT_TOOL_CONTRACTS.get(agent)
-        required_artifacts = sorted(NODE_TYPE_ARTIFACT_TYPES.get(str(item.get("type", "")), set()))
+        contract = contracts.get(agent)
+        required_artifacts = sorted(artifact_types.get(str(item.get("type", "")), set()))
         entry = {
             "node_id": item.get("id"),
             "node_type": item.get("type"),

@@ -7,6 +7,9 @@
 from .contracts import (
     Attempt,
     AttemptStatus,
+    ExecutionConfig,
+    InputMaterial,
+    TaskSource,
     Task,
     TaskExecution,
     TaskExecutionStatus,
@@ -20,6 +23,9 @@ from .task_runner import HarnessTaskRunner
 __all__ = [
     "Attempt",
     "AttemptStatus",
+    "ExecutionConfig",
+    "InputMaterial",
+    "TaskSource",
     "HarnessController",
     "HarnessTaskRunner",
     "Task",

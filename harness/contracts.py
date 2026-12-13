@@ -195,6 +195,76 @@ class WorkspaceConfig:
 
 
 @dataclass(frozen=True)
+class TaskSource:
+    """通用任务来源，位于 Harness 与任意工作流或直接调用入口的追踪边界。"""
+
+    kind: str
+    ref: str
+
+    def __post_init__(self):
+        if not isinstance(self.kind, str) or not self.kind or not isinstance(self.ref, str) or not self.ref:
+            raise ValueError("task source kind and ref are required")
+
+    def to_dict(self):
+        """序列化来源，供 Harness 结果关联上游任务。"""
+        return {"kind": self.kind, "ref": self.ref}
+
+
+@dataclass(frozen=True)
+class ExecutionConfig:
+    """声明 Harness 执行策略，位于业务 Task 与执行循环的配置边界。"""
+
+    mode: str = "agent"
+    argv: tuple[str, ...] = ()
+    version: str = "1.0"
+
+    def __post_init__(self):
+        if not isinstance(self.argv, tuple):
+            raise ValueError("execution argv must be a tuple")
+        if self.version != "1.0" or self.mode not in {"agent", "command"}:
+            raise ValueError("unsupported execution mode/version")
+        if self.mode == "command" and (not self.argv or any(not isinstance(x, str) or "\x00" in x for x in self.argv)):
+            raise ValueError("command execution requires valid argv")
+        if self.mode == "agent" and self.argv:
+            raise ValueError("agent execution cannot declare argv")
+
+    def to_dict(self):
+        """序列化执行配置，供 Harness 持久化并恢复执行策略。"""
+        return {"mode": self.mode, "version": self.version, "argv": list(self.argv)}
+
+    @classmethod
+    def from_dict(cls, value):
+        """恢复执行配置，位于 Harness Task 解析边界。"""
+        if not isinstance(value.get("argv", []), (list, tuple)):
+            raise ValueError("execution argv must be an array")
+        return cls(mode=value.get("mode", "agent"), argv=tuple(value.get("argv", ())), version=value.get("version", "1.0"))
+
+
+@dataclass(frozen=True)
+class InputMaterial:
+    """声明 Harness 本地输入物料，位于任务提交与沙箱物料准备的边界。"""
+
+    name: str
+    path: str
+    sha256: str | None = None
+
+    def __post_init__(self):
+        if not self.name or self.name in {".", ".."} or any(c in self.name for c in "/\\:\x00"):
+            raise ValueError("input name must be a single safe filename")
+        if not isinstance(self.path, str) or not self.path:
+            raise ValueError("input path is required")
+
+    def to_dict(self):
+        """序列化物料引用，供 Harness 记录输入来源与哈希。"""
+        return {"name": self.name, "path": self.path, "sha256": self.sha256}
+
+    @classmethod
+    def from_dict(cls, value):
+        """恢复物料引用，位于 Harness Task 输入解析环节。"""
+        return cls(**value)
+
+
+@dataclass(frozen=True)
 class Task:
     """不可变 Task Contract，位于 GraphFlow Node 提交给 Harness 的入口边界。"""
 
@@ -211,12 +281,38 @@ class Task:
     version_set: dict[str, str] = field(default_factory=dict)
     created_at: str = field(default_factory=utc_now)
 
+    task_type: str = "generic"
+    payload_version: str = "1.0"
+    payload: dict[str, Any] = field(default_factory=dict)
+    payload_schema: dict[str, Any] = field(default_factory=dict)
+    execution: ExecutionConfig = field(default_factory=ExecutionConfig)
+    input_materials: tuple[InputMaterial, ...] = ()
+    source_ref: TaskSource | None = None
+
+    def __post_init__(self):
+        from .schema_validation import validate_json_schema
+        if not self.task_type or not self.payload_version or not isinstance(self.payload, dict):
+            raise ValueError("Task requires type, payload version and object payload")
+        if self.payload_schema:
+            errors = validate_json_schema(self.payload, self.payload_schema)
+            if errors:
+                raise ValueError("invalid task payload: " + "; ".join(errors))
+        if len({item.name for item in self.input_materials}) != len(self.input_materials):
+            raise ValueError("duplicate input material name")
+
     def to_dict(self) -> dict[str, Any]:
         """序列化 Task Contract，供 Harness 持久化并向后续执行组件传递。"""
         return {
-            "schema_version": "1.0",
+            "schema_version": "1.1",
+            "task_type": self.task_type,
+            "payload_version": self.payload_version,
+            "payload": self.payload,
+            "payload_schema": self.payload_schema,
+            "execution": self.execution.to_dict(),
+            "input_materials": [item.to_dict() for item in self.input_materials],
             "task_id": self.task_id,
-            "source": {"graph_run_id": self.graph_run_id, "node_id": self.node_id},
+            "source": {"graph_run_id": self.graph_run_id, "node_id": self.node_id,
+                       **({} if self.source_ref is None else self.source_ref.to_dict())},
             "objective": self.objective,
             "agent_profile": self.agent_profile.to_dict(),
             "permissions": self.permissions.to_dict(),
@@ -231,11 +327,20 @@ class Task:
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "Task":
         """恢复 Task Contract，位于 Harness 服务重启后重新装载任务的流程环节。"""
+        if payload.get("schema_version", "1.0") not in {"1.0", "1.1"}:
+            raise ValueError("unsupported Task schema_version")
         source = payload.get("source", {}) or {}
         return cls(
+            source_ref=TaskSource(source["kind"], source["ref"]) if "kind" in source or "ref" in source else None,
+            task_type=payload.get("task_type", "generic"),
+            payload_version=payload.get("payload_version", "1.0"),
+            payload=payload.get("payload", {}),
+            payload_schema=dict(payload.get("payload_schema", {})),
+            execution=ExecutionConfig.from_dict(payload.get("execution", {})),
+            input_materials=tuple(InputMaterial.from_dict(x) for x in payload.get("input_materials", ())),
             task_id=str(payload["task_id"]),
-            graph_run_id=str(source["graph_run_id"]),
-            node_id=str(source["node_id"]),
+            graph_run_id=str(source.get("graph_run_id", "")),
+            node_id=str(source.get("node_id", "")),
             objective=str(payload["objective"]),
             agent_profile=AgentProfileRef.from_dict(payload["agent_profile"]),
             permissions=TaskPermissions.from_dict(payload.get("permissions", {}) or {}),

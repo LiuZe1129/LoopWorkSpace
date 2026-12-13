@@ -73,6 +73,16 @@ def check_release_gate(root: Path = REPOSITORY_ROOT) -> list[str]:
         root / "harness" / "cli.py",
         root / "harness" / "task_runner.py",
         root / "harness" / "integration" / "graphflow_handler.py",
+        root / "scheduler" / "harness_handler.py",
+        root / "scheduler" / "harness_execution.py",
+        root / "scheduler" / "publication.py",
+        root / "scheduler" / "completion.py",
+        root / "scheduler" / "publication_cli.py",
+        root / "scheduler" / "workflows" / "report_publication.py",
+        root / "scheduler" / "workflows" / "software" / "publication.py",
+        root / "scheduler" / "workflows" / "software" / "nodes.py",
+        root / "scheduler" / "workflows" / "software" / "harness_handler.py",
+        root / "scheduler" / "workflows" / "software" / "delivery.py",
     ]
     for path in production_files:
         content = path.read_text(encoding="utf-8")

@@ -199,17 +199,22 @@ class HarnessStageFiveTests(unittest.TestCase):
 
         def handler(run_id, graph, state, node):
             seen.append(node["type"])
-            return NodeExecutionResult("success", "handled")
+            kind = {"test": "test-result", "gate": "gate-result"}.get(node["type"], "node-result")
+            path = self.root / ".loop" / "runs" / run_id / "artifacts" / (node["id"] + ".json")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("{}")
+            return NodeExecutionResult("success", "handled", [{"type": kind, "path": path.relative_to(self.root).as_posix(), "description": "test"}])
 
         executor = DRGExecutor(self.root, harness_handler=handler, execution_mode="harness")
         state = self._run_state()
         graph = {"nodes": []}
         for node_type in ("implementation", "test", "gate"):
+            executor.start_node(state, f"{node_type}-1")
             result = executor.execute_node(
                 "run-1",
                 graph,
                 state,
-                {"id": f"{node_type}-1", "type": node_type, "agent": "backend-dev"},
+                {"id": f"{node_type}-1", "type": node_type, "agent": {"implementation": "backend-dev", "test": "test-agent", "gate": "gate-auto"}[node_type]},
             )
             self.assertEqual(result.status, "success")
         self.assertEqual(seen, ["implementation", "test", "gate"])

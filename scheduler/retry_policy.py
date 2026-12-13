@@ -7,7 +7,7 @@ from typing import Any
 
 from .events import EventLogger
 from .retry import InvalidationResult, RetryManager
-from .runs import GraphRunStore, RunState
+from .runs import GraphRunStore, RunState, read_json
 
 
 @dataclass(frozen=True)
@@ -83,15 +83,22 @@ class RetryPolicyRunner:
         self.events = EventLogger(root)
         self.retry_manager = RetryManager(root)
 
-    def handle_failure(self, state: RunState, node_payload: dict, error: str) -> RetryDecision:
+    def handle_failure(self, state: RunState, node_payload: dict, error: str, *, error_info=None, suggested_action=None) -> RetryDecision:
+        state.active_node = None
         node_id = str(node_payload["id"])
         node_type = str(node_payload["type"])
-        self.events.append_run(state.run_id, "node_failed", {"run_id": state.run_id, "node_id": node_id, "error": error})
+        self.events.append_run(state.run_id, "node_failed", {"run_id": state.run_id, "node_id": node_id, "attempt": state.attempts.get(node_id), "error": error})
 
         effective_max_retries = self.policy.max_retries_for(node_id, node_type, error)
 
-        if self.policy.can_retry(state, node_id, node_type, error):
-            invalidation = self.retry_manager.reset_node(state.run_id, node_id)
+        if (suggested_action != "fail" and (error_info is None or error_info.retryable)
+                and self.policy.can_retry(state, node_id, node_type, error)):
+            target = node_id
+            if node_type == "test" and ((error_info is not None and error_info.category == "validation") or "harness_retryable:validation:" in error) and node_payload.get("work_package_id"):
+                graph = read_json(self.store.run_dir(state.run_id) / "execution-graph.json")
+                target = next((n["id"] for n in graph["nodes"] if n["type"] == "implementation"
+                               and n.get("work_package_id") == node_payload["work_package_id"]), node_id)
+            invalidation = self.retry_manager._reset_node(state.run_id, target, failure_node=node_id)
             retry_count = self.store.read_state(state.run_id).retry_count.get(node_id, 0)
             self.events.append_run(
                 state.run_id,
