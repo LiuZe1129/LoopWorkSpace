@@ -74,7 +74,17 @@ python -B -m scripts.bootstrap_harness_profiles
 脚本为 `gate-auto`、`test-agent`、`client-dev`、`frontend-dev` 和 `backend-dev` 生成本地配置。
 默认使用 `gpt-6.1-terra`。更换模型或更新角色提示词时，用 `--model`（如需）和新的
 `--version` 生成新版本并更新这五个角色的默认绑定。正式执行还需要可用的 Docker 和
-通过本地环境注入的 `OPENAI_API_KEY`。
+通过本地环境注入的 `CLM_API_KEY`。
+
+使用智谱 GLM 时，在启动执行器的环境中设置智谱密钥 `CLM_API_KEY`，并为角色绑定新的模型版本：
+
+```powershell
+python -B -m scripts.bootstrap_harness_profiles --model glm-5.4 --version 1.1.0
+```
+
+模型名以 `glm-` 开头时，执行器使用智谱 Chat Completions。默认请求地址为
+`https://open.bigmodel.cn/api/paas/v4/chat/completions`，可用 `HARNESS_GLM_ENDPOINT` 指定完整接口地址。
+其他模型沿用 Responses API 和 `HARNESS_MODEL_ENDPOINT`。
 
 大华客户端新建运行时使用 [v3 SpecSnapshot](specs/dahua-client/published/dahua-client-mvp/v3/spec-snapshot.json)。
 人工登录验收 `ACC-INIT-002` 使用 `secret://dahua-test-device/login`。

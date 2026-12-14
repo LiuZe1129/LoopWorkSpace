@@ -1,4 +1,4 @@
-"""Local, read-only projection of Spec-Graphflow workspace records."""
+"""Local review console and projection of Spec-Graphflow workspace records."""
 
 import argparse
 import json
@@ -224,6 +224,30 @@ def criteria(spec, report):
     return list(rows.values())
 
 
+def review_run(root, data):
+    from scheduler.lifecycle import LifecycleEngine
+    from scheduler.path_security import validate_path_segment
+    from scheduler.workflow import RevisionStore, load_workflow_executor
+    from scheduler.workflow_loaders import builtin
+
+    run_id = validate_path_segment(data.get("run_id", ""))
+    wait_id, action, note = (data.get(k) for k in ("wait_id", "action", "note"))
+    if action not in ("approve", "reject") or not isinstance(note, str) or len(note) > 2000:
+        raise ValueError("无效的审核决定或备注")
+    binding = RevisionStore(root, run_id).current()["binding"]
+    if binding.get("runtime_engine") != "lifecycle.v1":
+        raise ValueError("该运行未启用交互审核")
+    executor = load_workflow_executor(root, run_id, builtin(root, binding))
+    wait = executor.store.read_state(run_id).runtime.get("wait") or {}
+    if wait.get("condition") != "approval" or wait.get("id") != wait_id:
+        raise ValueError("审核已变化，请刷新运行记录")
+    state = LifecycleEngine(executor).resolve_wait(run_id, wait_id, action=action,
+                                                  evidence={"note": note.strip()})
+    if action == "approve":
+        return {"status": executor.run(run_id).status}
+    return {"status": state.status}
+
+
 class Handler(BaseHTTPRequestHandler):
     def download(self, run_id, delivery_id=None):
         if not run_id or Path(run_id).name != run_id or any(c in run_id for c in "/\\:") or run_id in {".", ".."}:
@@ -277,6 +301,39 @@ class Handler(BaseHTTPRequestHandler):
             stream.seek(0)
             shutil.copyfileobj(stream, self.wfile)
 
+    def do_POST(self):
+        if self.path != "/api/review":
+            self.send_error(404)
+            return
+        host = self.headers.get("Host", "")
+        port = self.server.server_port
+        if (host not in {f"localhost:{port}", f"127.0.0.1:{port}"}
+                or self.headers.get("Origin") != f"http://{host}"):
+            self.send_error(403)
+            return
+        if self.headers.get_content_type() != "application/json":
+            self.send_error(415)
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 16384:
+                raise ValueError("无效的请求长度")
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data, dict):
+                raise ValueError("无效的审核请求")
+            result = review_run(self.server.workspace, data)
+            code = 200
+        except (ValueError, KeyError, OSError, RuntimeError) as exc:
+            result = {"error": str(exc)}
+            code = 409
+        content = json.dumps(result, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(content)
+
     def do_GET(self):
         if self.headers.get("Host", "").split(":")[0].lower() not in {"127.0.0.1", "localhost"}:
             self.send_error(403)
@@ -286,7 +343,7 @@ class Handler(BaseHTTPRequestHandler):
             self.download(parse_qs(urlsplit(self.path).query).get("run", [""])[0], parse_qs(urlsplit(self.path).query).get("delivery", [None])[0])
             return
         if path == "/api/board":
-            content = json.dumps(Reader(self.server.workspace).board(), ensure_ascii=False).encode()
+            content = json.dumps({**Reader(self.server.workspace).board(), "review_enabled": True}, ensure_ascii=False).encode()
             mime = "application/json"
         elif path in ROUTES:
             name, mime = ROUTES[path]

@@ -18,14 +18,14 @@ from .base import ModelError, ModelRequest, ModelResponse, ModelUsage
 JsonTransport = Callable[[str, dict[str, Any], dict[str, str], float], dict[str, Any]]
 
 
-class OpenAIResponsesAdapter:
+class _JsonModelAdapter:
     """适配 OpenAI Responses API，位于 Harness 模型层的唯一供应商网络出口。"""
 
     def __init__(
         self,
         api_key: str,
         *,
-        endpoint: str = "https://api.openai.com/v1/responses",
+        endpoint: str,
         transport: JsonTransport | None = None,
         input_cost_per_million: float | None = None,
         output_cost_per_million: float | None = None,
@@ -45,21 +45,7 @@ class OpenAIResponsesAdapter:
 
     def complete(self, request: ModelRequest, *, timeout_seconds: float) -> ModelResponse:
         """调用 Responses API，位于 Harness Gateway 发起单次供应商请求的执行环节。"""
-        instructions = "\n\n".join(
-            message.content for message in request.messages if message.role == "system"
-        )
-        input_messages = [
-            message.to_dict() for message in request.messages if message.role != "system"
-        ]
-        payload: dict[str, Any] = {
-            "model": request.model,
-            "input": input_messages,
-            "max_output_tokens": request.max_output_tokens,
-        }
-        if instructions:
-            payload["instructions"] = instructions
-        if request.temperature is not None:
-            payload["temperature"] = request.temperature
+        payload = self._encode_request(request)
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
@@ -85,6 +71,8 @@ class OpenAIResponsesAdapter:
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             raise ModelError("provider_protocol_error", "invalid model provider response", retryable=False) from exc
         try:
+            if not isinstance(raw, dict):
+                raise ValueError("expected model response object")
             return self._decode_response(raw, request.model)
         except ModelError:
             raise
@@ -120,6 +108,35 @@ class OpenAIResponsesAdapter:
             finally:
                 with self._active_lock:
                     self._active_responses.pop(request_id, None)
+
+    def _encode_request(self, request: ModelRequest) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def _decode_response(self, payload: dict[str, Any], requested_model: str) -> ModelResponse:
+        raise NotImplementedError
+
+
+class OpenAIResponsesAdapter(_JsonModelAdapter):
+    def __init__(self, api_key: str, *, endpoint: str = "https://api.openai.com/v1/responses", **options):
+        super().__init__(api_key, endpoint=endpoint, **options)
+
+    def _encode_request(self, request: ModelRequest) -> dict[str, Any]:
+        instructions = "\n\n".join(
+            message.content for message in request.messages if message.role == "system"
+        )
+        input_messages = [
+            message.to_dict() for message in request.messages if message.role != "system"
+        ]
+        payload: dict[str, Any] = {
+            "model": request.model,
+            "input": input_messages,
+            "max_output_tokens": request.max_output_tokens,
+        }
+        if instructions:
+            payload["instructions"] = instructions
+        if request.temperature is not None:
+            payload["temperature"] = request.temperature
+        return payload
 
     def _decode_response(self, payload: dict[str, Any], requested_model: str) -> ModelResponse:
         text = payload.get("output_text")
@@ -159,3 +176,36 @@ class OpenAIResponsesAdapter:
                 if isinstance(content, dict) and content.get("type") == "output_text":
                     fragments.append(str(content.get("text", "")))
         return "\n".join(fragment for fragment in fragments if fragment)
+
+
+class GlmChatAdapter(_JsonModelAdapter):
+    def _encode_request(self, request: ModelRequest) -> dict[str, Any]:
+        payload = {
+            "model": request.model,
+            "messages": [message.to_dict() for message in request.messages],
+            "max_tokens": request.max_output_tokens,
+        }
+        if request.temperature is not None:
+            payload["temperature"] = request.temperature
+        return payload
+
+    def _decode_response(self, payload: dict[str, Any], requested_model: str) -> ModelResponse:
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ValueError("missing chat completion choice")
+        choice = choices[0]
+        message = choice.get("message")
+        text = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            raise ModelError("empty_model_output", "model response contains no output text", retryable=True)
+        usage = payload.get("usage") or {}
+        prompt = int(usage.get("prompt_tokens") or 0)
+        completion = int(usage.get("completion_tokens") or 0)
+        return ModelResponse(
+            response_id=str(payload.get("id", "")),
+            model=str(payload.get("model", requested_model)),
+            text=text,
+            finish_reason=str(choice.get("finish_reason") or "stop"),
+            usage=ModelUsage(prompt, completion, int(usage.get("total_tokens", prompt + completion))),
+            provider_metadata={"provider": "glm"},
+        )

@@ -19,6 +19,7 @@ from .controller import HarnessController
 from .contracts import AgentProfileRef
 from .integration import AgentProfile, AgentProfileStore
 from .models import ModelGateway, ModelProvider, OpenAIResponsesAdapter
+from .models.provider_adapter import GlmChatAdapter
 from .sandbox import DockerSandboxRuntime, SandboxManager, SandboxRuntime
 from .sandbox.windows_runtime import WindowsSandboxRuntime
 from .task_runner import HarnessTaskRunner
@@ -42,6 +43,8 @@ class RuntimeConfig:
     windows_launcher: str = "bin/loop-appcontainer.exe"
     windows_tools: str = "bin/windows-tools"
 
+    glm_endpoint: str = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+
     @classmethod
     def from_environment(cls, root: Path | None = None) -> "RuntimeConfig":
         """从环境读取显式配置，位于 Harness 进程启动时的生产参数加载环节。"""
@@ -53,6 +56,7 @@ class RuntimeConfig:
             sandbox_mode=settings.get("mode", "system"),
             windows_launcher=settings.get("windows_launcher", cls.windows_launcher),
             windows_tools=settings.get("windows_tools", cls.windows_tools),            docker_image=os.environ.get("HARNESS_DOCKER_IMAGE", cls.docker_image),
+            glm_endpoint=os.environ.get("HARNESS_GLM_ENDPOINT", cls.glm_endpoint),
             model_endpoint=os.environ.get("HARNESS_MODEL_ENDPOINT", cls.model_endpoint),
             allow_network=os.environ.get("HARNESS_ALLOW_NETWORK", "false").lower() == "true",
             require_image_digest=os.environ.get("HARNESS_REQUIRE_IMAGE_DIGEST", "false").lower() == "true",
@@ -93,7 +97,7 @@ class RuntimeFactory:
         if uses_image and self.config.require_image_digest and "@sha256:" not in self.config.docker_image:
             raise RuntimeError("HARNESS_DOCKER_IMAGE must use an immutable sha256 digest")
         controller = HarnessController(self.root)
-        provider = self._provider or _LazyProvider(self._openai_provider)
+        provider = self._provider or _LazyProvider(self._model_provider)
         sandboxes = SandboxManager(self.root, sandbox_runtime, image=self.config.docker_image)
         router = ToolRouter(
             build_mvp_registry(),
@@ -130,11 +134,13 @@ class RuntimeFactory:
         tools = self.root / self.config.windows_tools
         return WindowsSandboxRuntime(self.root, self.root / self.config.windows_launcher, tools)
 
-    def _openai_provider(self) -> ModelProvider:
+    def _model_provider(self, family: str) -> ModelProvider:
         """创建正式模型出口，位于 RuntimeFactory 的凭据 fail-closed 边界。"""
-        api_key = os.environ.get("OPENAI_API_KEY", "")
+        api_key = os.environ.get("CLM_API_KEY", "")
         if not api_key:
-            raise RuntimeError("OPENAI_API_KEY is required for production Harness")
+            raise RuntimeError("CLM_API_KEY is required for production Harness")
+        if family == "glm":
+            return GlmChatAdapter(api_key, endpoint=self.config.glm_endpoint)
         return OpenAIResponsesAdapter(api_key, endpoint=self.config.model_endpoint)
 
     def _profile_resolver(self) -> Callable[[str], AgentProfile]:
@@ -160,10 +166,11 @@ class _LazyProvider:
 
     def __init__(self, factory):
         self.factory = factory
-        self.provider = None
+        self.providers = {}
 
     def complete(self, request, *, timeout_seconds):
         """首次模型调用时加载凭据，位于 Harness 模型策略的延迟装配边界。"""
-        if self.provider is None:
-            self.provider = self.factory()
-        return self.provider.complete(request, timeout_seconds=timeout_seconds)
+        family = "glm" if request.model.lower().startswith("glm-") else "openai"
+        if family not in self.providers:
+            self.providers[family] = self.factory(family)
+        return self.providers[family].complete(request, timeout_seconds=timeout_seconds)

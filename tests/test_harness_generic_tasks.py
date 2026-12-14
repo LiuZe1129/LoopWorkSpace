@@ -103,7 +103,7 @@ def test_fixed_command_without_model_credentials(root, case):
         calls.append(request)
         return SandboxExecResult(1 if case == "failed" else 0, b"done", b"", timed_out=case == "timeout")
     sandbox.exec = execute
-    with patch.dict("os.environ", {"OPENAI_API_KEY": ""}):
+    with patch.dict("os.environ", {"CLM_API_KEY": ""}):
         runtime = RuntimeFactory(root, sandbox_runtime=sandbox).build()
         p = profile()
         t = task(p, execution=ExecutionConfig("command", ("echo", "ok")), workspace=WorkspaceConfig(mode="none"))

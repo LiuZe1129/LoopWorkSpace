@@ -7,8 +7,24 @@ const pill = s => `<span class="pill ${tone(s)}">${escape(labels[s] || s)}</span
 const empty = s => `<p class="empty">${escape(s)}</p>`;
 let data = {tasks:[]}, selected = "", versionKey = "", nodeId = "", executionId = "", openPhase = null, previous = "";
 let selectedItem="";
+let preview=false;
+const exampleRun={
+  id:"example-offline-notes",version:1,title:"离线笔记 · 示例运行",status:"RUNNING",
+  packages:[{id:"wp-save",title:"本地保存",acceptance_criteria:["ACC-01"]}],
+  nodes:[
+    {id:"spec_binding_node",status:"done"},
+    {id:"planning_node",status:"done"},
+    {id:"wp-save-impl",work_package_id:"wp-save",type:"implement",status:"done"},
+    {id:"wp-save-test",work_package_id:"wp-save",type:"test",status:"done"},
+    {id:"delivery_review_node",status:"current"}
+  ].map(node=>({...node,executions:[]})),
+  acceptance:[{id:"ACC-01",title:"重新打开笔记后仍能读到已保存的正文",status:"PASS",checks:[{status:"PASS",verification_node:"wp-save-test"}],evidence:["reports/save-and-reopen.json"]}],
+  events:[],evaluated:true
+};
+const exampleTask={id:"offline-notes",project:"交互示例",title:exampleRun.title,runs:[exampleRun],versions:[]};
+const visibleTasks=()=>preview?[exampleTask]:data.tasks;
 const key = task => JSON.stringify([task.project,task.id]);
-const activeTask = () => data.tasks.find(t => key(t) === selected);
+const activeTask = () => visibleTasks().find(t => key(t) === selected);
 function options(t){
   const runs = t.runs.map(r => ({key:"run/"+r.id, label:`v${r.version} · ${r.id}`, run:r}));
   for(const [i,v] of t.versions.entries()){
@@ -22,8 +38,8 @@ function brief(t){
 }
 function list(){
   const q=el("search").value.trim().toLowerCase();
-  const shown=data.tasks.filter(t=>[t.project,t.title,t.id].join(" ").toLowerCase().includes(q));
-  el("count").textContent=data.tasks.length;
+  const shown=visibleTasks().filter(t=>[t.project,t.title,t.id].join(" ").toLowerCase().includes(q));
+  el("count").textContent=visibleTasks().length;
   el("tasks").innerHTML=shown.map(t=>`<button class="task" data-task="${escape(key(t))}" aria-current="${key(t)===selected}"><strong>${escape(t.title)}</strong><span>${escape(t.project)} · ${escape(brief(t))}</span></button>`).join("") || empty(q?"没有匹配的任务":"尚无任务记录");
 }
 function phase(n){
@@ -42,7 +58,7 @@ function currentPhase(r){
 function stages(r,now,view){
   return `<ol class="stages">${phaseNames.map((s,i)=>{
     const progress=r?.status==="DONE" || i<now ? "past" : i===now ? "now" : "";
-    return `<li class="${progress}"><button data-phase="${i}" aria-pressed="${view===i}" aria-controls="phase-panel">${s}</button></li>`;
+    return `<li class="${progress}"><button data-phase="${i}" aria-pressed="${view===i}" aria-controls="phase-panel">${escape(s)}</button></li>`;
   }).join("")}</ol>`;
 }
 const stagesFor = (r,p) => r.nodes.filter(n=>n.work_package_id===p.id);
@@ -76,7 +92,7 @@ function phasePanel(run,view,rows,items){
     return `<section id="phase-panel" aria-label="实施测试">${packageMatrix(run,rows,items)}
       ${buttons?`<details class="record"><summary>其他实施节点</summary>${buttons}</details>`:""}</section>`;
   }
-  return `<section id="phase-panel" class="phase-panel"><div class="section-head"><h3>${phaseNames[view]} · 执行节点</h3></div>
+  return `<section id="phase-panel" class="phase-panel"><div class="section-head"><h3>${escape(phaseNames[view])} · 执行节点</h3></div>
     ${nodes.length?dotLegend():""}
     ${buttons || empty(run?"该阶段尚无执行节点。":"该规格尚未创建运行。")}</section>`;
 }
@@ -306,11 +322,88 @@ function inspector(r,n,item){
     <h3>节点事件</h3>${events(r.events.filter(e=>e.node_id===n.id),r)}
     ${ex?'<h3>Harness 执行时间线</h3>'+events(ex.events,r):""}`;
 }
+const lenses = [
+  ["spec", "SPEC", "规格", "查看规格版本与验收目标"],
+  ["execution", "RUN", "执行", "查看执行图与工作包"],
+  ["tests", "TEST", "测试", "查看验收结果与证据"],
+  ["delivery", "SHIP", "交付", "查看交付状态与文件"]
+];
+let lens = "execution";
+
+function deliveryLinks(r){
+  if(r?.deliveries?.length) return r.deliveries.map(d =>
+    `<p><a href="/api/delivery?run=${encodeURIComponent(r.id)}&delivery=${encodeURIComponent(d.id)}" download>下载 ${escape(d.filename)}</a></p>`).join("");
+  return r?.downloadable ? `<p><a href="/api/delivery?run=${encodeURIComponent(r.id)}" download>下载交付包 ZIP</a></p>` : "";
+}
+
+function pipeline(r, spec, rows){
+  const nodes=r?.nodes || [];
+  const metrics=[
+    r?.version || spec?.version ? "v"+(r?.version || spec.version) : spec ? "草案" : "等待规格",
+    nodes.length ? nodes.filter(n=>n.status==="done").length+" / "+nodes.length+" 节点完成" : "等待节点",
+    rows.length ? rows.filter(a=>a.status==="PASS").length+" / "+rows.length+" 项通过" : "等待验收项",
+    r?.downloadable ? "可下载" : r ? (labels[r.status] || r.status) : "等待运行"
+  ];
+  return `<nav class="pipeline" aria-label="交付链路">${lenses.map(([id,code,title,description],i)=>
+    `<button data-lens="${id}" title="${description}" aria-pressed="${lens===id}"><small>${code}</small><strong>${title}</strong><span>${escape(metrics[i])}</span></button>`).join("")}</nav>`;
+}
+
+function lensContent(r,opt,rows,view,now,items){
+  if(lens==="execution") return stages(r,now,view)+phasePanel(r,view,rows,items);
+  if(lens==="delivery") return "<h2>交付文件</h2>"+(deliveryLinks(r) || empty(r ? "当前运行尚无可下载的交付文件。" : "运行完成后，可在这里下载交付文件。"));
+  const testing=lens==="tests";
+  return `<h2>${testing?"验收结果":"规格与验收目标"}</h2>${rows.map(a=>
+    `<article class="criterion-row"><small class="code">${escape(a.id)}</small><strong>${escape(a.title || a.id)}</strong>${testing?pill(a.status || "PENDING"):""}${testing?(a.evidence || []).map(path=>`<p class="code">${escape(path)}</p>`).join(""):""}</article>`).join("") || empty(testing?"尚无验收项记录。":"发布规格后，这里会列出验收目标。")}`;
+}
+
+function reviewPanel(run){
+  const w=run?.wait;
+  const history=(run?.reviews || []).map(row=>`<p>${escape(row.node)} · ${row.action==="approve"?"已批准重试":"已拒绝"} ${escape(row.note)}</p>`).join("");
+  const previousReviews=history?`<details class="record"><summary>审核记录</summary>${history}</details>`:"";
+  if(!w) return previousReviews;
+  const approval=data.review_enabled && w.condition==="approval" && !preview;
+  const expired=Date.now()>=w.deadline*1000;
+  return `<section class="review-panel"><h2>${approval?"待人工审核":"等待处理"}</h2>
+    <p class="code">${escape(w.node)}</p><p>${escape(w.summary)}</p>
+    <p class="meta">截止时间 ${escape(new Date(w.deadline*1000).toLocaleString())}</p>
+    ${approval && !expired?`<div class="review-actions"><button data-review="approve">批准并重试节点</button><button data-review="reject">拒绝并升级</button></div>`:
+    empty(expired?"等待期限已过。":w.condition==="verified_receipt"?"需要核对执行回执。":"需要补充符合工作流要求的输入。")}</section>${previousReviews}`;
+}
+
+let reviewRequest=null;
+document.addEventListener("click",event=>{
+  const button=event.target.closest("[data-review]");
+  if(!button) return;
+  const run=activeTask()?.runs.find(row=>"run/"+row.id===versionKey);
+  if(!run?.wait || preview) return;
+  const action=button.dataset.review;
+  reviewRequest={run_id:run.id,wait_id:run.wait.id,action};
+  el("review-context").textContent=run.wait.node+" · "+run.wait.summary;
+  el("submit-review").textContent=action==="approve"?"确认批准并重试":"确认拒绝并升级";
+  el("review-note").value="";
+  el("review-dialog").showModal();
+});
+el("dismiss-review").onclick=()=>el("review-dialog").close();
+el("review-form").onsubmit=async event=>{
+  event.preventDefault();
+  const request={...reviewRequest,note:el("review-note").value};
+  el("review-dialog").close();
+  const feedback=el("review-feedback");
+  feedback.hidden=false;
+  feedback.textContent="正在提交审核决定…";
+  try{
+    const response=await fetch("/api/review",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(request)});
+    const result=await response.json();
+    if(!response.ok) throw Error(result.error || "审核请求失败");
+    feedback.textContent=request.run_id+" · 已提交审核，运行状态为"+(labels[result.status] || result.status);
+  }catch(error){feedback.textContent="审核结果请核对运行记录："+error.message;}
+};
 function render(){
-  if(!activeTask()) selected=data.tasks[0]?key(data.tasks[0]):"";
+  el("preview").textContent=preview?"退出示例":"查看交互示例";
+  if(!activeTask()) selected=visibleTasks()[0]?key(visibleTasks()[0]):"";
   list();
   const t=activeTask();
-  if(!t){el("work").innerHTML=empty("工作区暂无规格或运行记录。"); el("inspector").innerHTML=""; return;}
+  if(!t){phaseNames=["规格绑定","规划设计","实施测试","验收交付"]; el("work").innerHTML="<h1>交付链路</h1>"+pipeline(null,null,[])+lensContent(null,null,[],openPhase ?? 0,-1,new Map()); el("inspector").innerHTML="<h2>工作区状态</h2>"+empty("当前工作区尚无任务。发布第一份 SPEC 后，运行进度会自动出现在这里。"); return;}
   const opts=options(t), opt=opts.find(o=>o.key===versionKey) || opts[0];
   versionKey=opt.key;
   const r=opt.run, rows=r?.acceptance || opt.spec?.acceptance || [];
@@ -321,16 +414,19 @@ function render(){
   const blocks=r?.nodes.filter(n=>["failed","blocked"].includes(n.status)) || [];
   const items=new Map();
   el("work").innerHTML=`<div class="code">${escape(t.project)} / ${escape(t.id)}</div><h1>${escape(r?.title || opt.spec?.title || t.title)}</h1>
-    <div class="controls">${pill(r?.status || (opt.spec?.version?"规格已发布":"草案"))}<select id="version" aria-label="规格版本与运行">${opts.map(o=>`<option value="${escape(o.key)}" ${o===opt?"selected":""}>${escape(o.label)}</option>`).join("")}</select></div>${stages(r,now,view)}
+    <div class="controls">${pill(r?.status || (opt.spec?.version?"规格已发布":"草案"))}<select id="version" aria-label="规格版本与运行">${opts.map(o=>`<option value="${escape(o.key)}" ${o===opt?"selected":""}>${escape(o.label)}</option>`).join("")}</select></div>${pipeline(r,opt.spec,rows)}
+    ${reviewPanel(r)}
     ${blocks.length ? `<div class="note failed"><strong>当前阻塞</strong><div>${escape(r.error || "")} ${blocks.map(nodeButton).join(" ")}</div></div>`:""}
-    ${phasePanel(r,view,rows,items)}`;
+    ${lensContent(r,opt,rows,view,now,items)}`;
   inspector(r,node,items.get(selectedItem));
 }
 function resetView(){selectedItem="";nodeId="";executionId="";openPhase=null;}
 document.addEventListener("click",e=>{
   const b=e.target.closest("button");
   if(!b)return;
-  if(b.dataset.task){selected=b.dataset.task;versionKey="";resetView();}
+  if(b.id==="preview"){preview=!preview;selected="";versionKey="";lens="execution";resetView();render();return;}
+  if(b.dataset.lens){lens=b.dataset.lens;resetView();}
+  else if(b.dataset.task){selected=b.dataset.task;versionKey="";resetView();}
   else if(b.dataset.phase!==undefined){
     resetView();
     openPhase=Number(b.dataset.phase);
@@ -364,6 +460,7 @@ async function refresh(){
     const body=await response.text();
     if(body!==previous){
       data=JSON.parse(body);
+      el("mode").textContent=data.review_enabled?"交互模式":"只读模式";
       if(!previous){
         const runId=new URLSearchParams(location.search).get("run");
         const task=data.tasks.find(t=>t.runs.some(r=>r.id===runId));

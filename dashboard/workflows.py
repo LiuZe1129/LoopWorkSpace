@@ -33,7 +33,13 @@ def project(reader, folder, state, executions):
                            "evidence": [a["path"] for a in c["evidence"]]} for c in receipt["checks"]]
         except (OSError, ValueError, KeyError) as exc:
             reader.warnings.append(f"{state['run_id']}: {exc}")
-    return {"id": state["run_id"], "version": (state.get("bound_spec") or {}).get("version") or bundle["binding"]["workflow"]["version"],
+    runtime = state.get("runtime") or {}
+    wait = runtime.get("wait") if state["status"] == "AWAITING_INPUT" else None
+    history = [{"node": row.get("node"), "action": row["action"],
+                "note": (row.get("evidence") or {}).get("note", "")}
+               for row in runtime.get("wait_history", []) if row.get("action") in ("approve", "reject")
+               and isinstance(row.get("evidence") or {}, dict)]
+    return {"wait": wait, "reviews": history, "id": state["run_id"], "version": (state.get("bound_spec") or {}).get("version") or bundle["binding"]["workflow"]["version"],
             "title": metadata.get("title") or state["run_id"], "workflow": bundle["binding"]["workflow"],
             "phases": phases, "nodes": nodes, "status": state["status"], "error": state.get("last_error"),
             "downloadable": bool(deliveries), "deliveries": deliveries, "acceptance": acceptance,
