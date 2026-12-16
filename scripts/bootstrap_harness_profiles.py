@@ -33,6 +33,21 @@ read_file 接收 path，write_file 接收 path 和 content，shell_exec 接收 a
 """
 
 
+TEST_ROLE = """# TestAgent
+验证当前 Task 绑定的验收项，不扩展未要求的覆盖率、负向场景或报告。
+Harness 会在你提交 complete 后独立执行所有绑定验收规则并记录结果。
+读取必要的上下文，确认工程和验收命令具备执行条件后立即提交 complete；
+无需预先重复执行 Harness 验收。若发现问题，在 result 中如实说明，交由
+Harness 的确定性验证判定。不得声称未执行的检查已经通过。
+"""
+
+GATE_ROLE = """# GateAgent
+执行当前 Task 的门禁。Harness 会在提交 complete 后独立执行全部绑定验收规则。
+只读取必要上下文，确认门禁准备就绪后立即按 Harness 协议提交 complete；
+不添加未要求的测试或报告，不声称尚未执行的验收已经通过。
+"""
+
+
 def bootstrap(root: Path, *, model: str, version: str) -> Path:
     """Publish profiles before switching the bindings read by RuntimeFactory."""
     store = AgentProfileStore(root)
@@ -41,7 +56,7 @@ def bootstrap(root: Path, *, model: str, version: str) -> Path:
         bindings = _read_json(bindings_path) if bindings_path.is_file() else {}
         for role, tools in ROLE_TOOLS.items():
             source = Path("agents") / f"{role}.md"
-            role_prompt = (root / source).read_text(encoding="utf-8")
+            role_prompt = TEST_ROLE if role == "test-agent" else GATE_ROLE if role == "gate-auto" else (root / source).read_text(encoding="utf-8")
             profile = build_agent_profile(
                 agent_id=role,
                 version=version,

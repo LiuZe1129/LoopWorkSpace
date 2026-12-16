@@ -4,6 +4,7 @@ import argparse
 import json
 import hashlib
 import shutil
+import os
 from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -33,7 +34,7 @@ def event_facts(event):
     payload = event.get("payload")
     if isinstance(payload, dict):
         # Only structured counters, statuses and tool names belong on the timeline.
-        for key in ("from", "to", "attempt_sequence", "tool_name", "status", "checks", "failed_checks"):
+        for key in ("from", "to", "attempt_sequence", "tool_name", "status", "checks", "failed_checks", "error_code"):
             if isinstance(payload.get(key), (str, int)):
                 facts[key] = payload[key]
     return facts
@@ -96,25 +97,103 @@ class Reader:
             view = pick(execution, "execution_id", "task_id", "status", "created_at",
                         "attempt_ids", "active_attempt_id", "last_error")
             view["agent"] = (task.get("agent_profile") or {}).get("agent_id")
+            attempts = [self.read(p) for p in folder.joinpath("attempts").glob("*.json")]
+            latest = max(attempts, key=lambda a: a.get("sequence", 0), default={})
+            view["usage"] = latest.get("usage") or result.get("usage") or {}
+            view["budget"] = task.get("budget") or {}
             view["result"] = pick(result, "summary", "status", "error_message", "failure_kind")
+            if isinstance(result.get("error"), dict):
+                view["result"]["error_code"] = result["error"].get("code")
+                view["result"]["error_message"] = result["error"].get("message")
             validation = result.get("validation") or {}
-            view["checks"] = [pick(c, "check_id", "passed", "message")
+            view["checks"] = [pick(c, "check_id", "passed", "message", "evidence")
                               for c in objects(validation.get("checks"))]
             view["evidence"] = [pick(e, "type", "path") for e in objects(result.get("evidence"))]
             view["events"] = self.read(folder / "events.jsonl", events=True)
-            index[task.get("graph_run_id"), task.get("node_id")].append(view)
+            source = task.get("source") if isinstance(task.get("source"), dict) else {}
+            index[task.get("graph_run_id") or source.get("graph_run_id"),
+                  task.get("node_id") or source.get("node_id")].append(view)
         for history in index.values():
             history.sort(key=lambda e: e.get("created_at", ""), reverse=True)
         return index
 
+    def node_detail(self, run_id, node_id, execution_id=None):
+        """读取节点已持久化的输入、回执和 Harness 对话记录。"""
+        from scheduler.path_security import safe_child, validate_path_segment, resolve_within
+        from harness.observability.redaction import redact_value
+
+        validate_path_segment(run_id, "run_id")
+        validate_path_segment(node_id, "node_id")
+        folder = safe_child(self.root / ".loop" / "runs", run_id, "run_id")
+        graph = self.read(folder / "execution-graph.json")
+        node = next((n for n in objects(graph.get("nodes")) if n.get("id") == node_id), None)
+        if not node:
+            raise ValueError("节点不存在")
+        detail = {"node": node, "context": self.read(folder / "context-packs" / (node_id + ".json")),
+                  "output": self.read(folder / "artifacts" / (node_id + ".json"))}
+        plan = self.read(folder / "execution-plan.json")
+        if node_id == "planning_node":
+            detail["plan"] = plan
+        package_id = node.get("work_package_id")
+        if package_id:
+            detail["package"] = next((p for p in objects(plan.get("work_packages")) if p.get("id") == package_id), {})
+        state = self.read(folder / "run-state.json")
+        snapshot_uri = (state.get("bound_spec") or {}).get("snapshot_uri")
+        if isinstance(snapshot_uri, str) and snapshot_uri:
+            snapshot = self.read(resolve_within(self.root, snapshot_uri))
+            detail["spec"] = {key: snapshot.get(key) for key in ("intent", "requirements", "acceptance_criteria")}
+        attempts = []
+        for path in (folder / "node-attempts").glob("*/dispatch.json"):
+            dispatch = self.read(path)
+            if dispatch.get("node_id") != node_id:
+                continue
+            attempts.append({"attempt": dispatch.get("attempt_number"), "generation": dispatch.get("generation"),
+                             "status": dispatch.get("status"), "created_at": dispatch.get("created_at"),
+                             "execution_id": dispatch.get("execution_id"),
+                             "receipt": self.read(path.parent / "result.json")})
+        detail["attempts"] = sorted(attempts, key=lambda x: (x.get("created_at") or ""))
+        executions = self.executions().get((run_id, node_id), [])
+        if execution_id:
+            selected = next((e for e in executions if e["execution_id"] == execution_id), None)
+            if not selected:
+                raise ValueError("执行记录不属于此节点")
+            execution_dir = safe_child(self.root / ".loop" / "harness" / "executions", execution_id, "execution_id")
+            task_id = selected.get("task_id")
+            task_path = safe_child(self.root / ".loop" / "harness" / "tasks", task_id, "task_id") / "task.json"
+            execution = self.read(execution_dir / "execution.json")
+            checkpoint_ref = execution.get("checkpoint_ref")
+            checkpoint = {}
+            if isinstance(checkpoint_ref, str) and checkpoint_ref:
+                checkpoint = self.read(safe_child(execution_dir / "checkpoints", checkpoint_ref, "checkpoint_id").with_suffix(".json"))
+            detail["harness"] = {"task": self.read(task_path), "execution": execution,
+                                 "result": self.read(execution_dir / "result.json"),
+                                 "messages": (checkpoint.get("state") or {}).get("messages", []),
+                                 "pending_decision": (checkpoint.get("state") or {}).get("pending_decision")}
+        # 记录中可能包含工具输出及已知凭据，统一脱敏后返回本机界面。
+        safe = redact_value(detail)
+        secrets = [os.environ.get(name, "") for name in ("GLM_API_KEY", "CLM_API_KEY")]
+        credential = Path.home() / ".config" / "loop-workspace" / "credentials.json"
+        try:
+            secrets.append(json.loads(credential.read_text(encoding="utf-8-sig")).get("GLM_API_KEY", ""))
+        except (OSError, ValueError, AttributeError):
+            pass
+        encoded = json.dumps(safe, ensure_ascii=False)
+        for secret in secrets:
+            if isinstance(secret, str) and len(secret) >= 4:
+                encoded = encoded.replace(secret, "[REDACTED]")
+        return json.loads(encoded)
+
     def run(self, folder, state, spec, executions):
         run_id = state["run_id"]
+        projection = None
         if (folder / "active-revision.json").is_file():
             from scheduler.workflow import RevisionStore
             bundle = RevisionStore(self.root, run_id).current()
             if bundle["binding"]["definition"].get("completion_ref") or not state.get("bound_spec"):
                 from dashboard.workflows import project
-                return project(self, folder, state, executions)
+                projection = project(self, folder, state, executions)
+                if not state.get("bound_spec"):
+                    return projection
         graph = self.read(folder / "execution-graph.json")
         plan = self.read(folder / "execution-plan.json")
         report = self.read(folder / "conformance-report.json")
@@ -134,7 +213,7 @@ class Reader:
         nodes = {}
         for item in objects(graph.get("nodes")):
             if item.get("id"):
-                nodes[item["id"]] = pick(item, "id", "label", "agent", "work_package_id", "type")
+                nodes[item["id"]] = pick(item, "id", "label", "agent", "work_package_id", "type", "requirements")
         for node in set(statuses) | {n for r, n in executions if r == run_id and n}:
             nodes.setdefault(node, {"id": node})
         for node, view in nodes.items():
@@ -142,13 +221,20 @@ class Reader:
                         attempt=(state.get("attempts") or {}).get(node, 0),
                         status=statuses.get(node, "pending"), artifact=artifacts.get(node),
                         executions=executions.get((run_id, node), []))
-        packages = [pick(p, "id", "title", "implementation_focus", "acceptance_criteria")
+        packages = [pick(p, "id", "title", "implementation_focus", "requirements", "acceptance_criteria")
                     for p in objects(plan.get("work_packages"))]
-        return dict(id=run_id, version=state["bound_spec"].get("version"), title=(spec.get("intent") or {}).get("summary"),
+        result = dict(id=run_id, version=state["bound_spec"].get("version"), title=(spec.get("intent") or {}).get("summary"),
                     downloadable=(state.get("status") == "DONE" and (folder / "artifacts/delivery.zip").is_file()),
                     status=state.get("status"), error=state.get("last_error"), nodes=list(nodes.values()),
+                    edges=[pick(e, "source", "target") for e in objects(graph.get("edges"))],
                     packages=packages, acceptance=criteria(spec, report),
                     evaluated=bool(report), events=self.read(folder / "events.jsonl", events=True))
+        if projection:
+            saved_nodes = {node["id"]: node for node in result["nodes"]}
+            for node in projection["nodes"]:
+                node["artifact"] = saved_nodes.get(node["id"], {}).get("artifact")
+            result.update({key: projection[key] for key in ("workflow", "phases", "nodes", "edges", "wait", "reviews", "deliveries", "downloadable")})
+        return result
 
     def board(self):
         groups = {}
@@ -167,8 +253,10 @@ class Reader:
                 task = group(spec.get("project") or "—", spec["spec_id"])
                 snapshots[path.relative_to(self.root).as_posix()] = (task, spec)
                 title = (spec.get("intent") or {}).get("summary") or spec["spec_id"]
-                task["versions"].append(dict(version=spec.get("version"), title=title,
-                                             acceptance=criteria(spec, {})))
+                version = dict(version=spec.get("version"), title=title, acceptance=criteria(spec, {}))
+                if path.name == "spec-snapshot.json" and path.parent.parent.parent.name == "published":
+                    version.update(snapshot=spec, snapshot_uri=path.relative_to(self.root).as_posix())
+                task["versions"].append(version)
         for path in sorted((self.root / ".loop/runs").glob("*/run-state.json")):
             state = self.read(path)
             binding = state.get("bound_spec") or {}
@@ -187,7 +275,9 @@ class Reader:
                 continue
             matched = snapshots.get(str(binding.get("snapshot_uri", "")).replace(chr(92), "/"))
             task, spec = matched if matched else (group("未定位项目", binding.get("spec_id", "—")), {})
-            task["runs"].append(self.run(path.parent, state, spec, executions))
+            run = self.run(path.parent, state, spec, executions)
+            run["snapshot_uri"] = str(binding.get("snapshot_uri", "")).replace(chr(92), "/")
+            task["runs"].append(run)
         for task in groups.values():
             task["versions"].sort(key=lambda v: v["version"] or 0, reverse=True)
             if task["versions"]:
@@ -214,7 +304,8 @@ def criteria(spec, report):
                 status = "FAIL"
             elif statuses == {"PASS"}:
                 status = "PASS"
-            rows[key] = dict(id=key, title=item.get("summary") or key,
+            rows[key] = dict(id=key, title=item.get("summary") or item.get("scenario") or key,
+                             requirement_ids=item.get("requirement_ids") or ([item["requirement_id"]] if item.get("requirement_id") else []),
                              status=status, checks=checks,
                              node=checks[0].get("verification_node") if len(checks) == 1 else None,
                              evidence=list(dict.fromkeys(ref for c in checks for ref in c.get("evidence_refs", []))))
@@ -342,7 +433,17 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/delivery":
             self.download(parse_qs(urlsplit(self.path).query).get("run", [""])[0], parse_qs(urlsplit(self.path).query).get("delivery", [None])[0])
             return
-        if path == "/api/board":
+        if path == "/api/node-detail":
+            query = parse_qs(urlsplit(self.path).query)
+            try:
+                detail = Reader(self.server.workspace).node_detail(query.get("run", [""])[0],
+                    query.get("node", [""])[0], query.get("execution", [None])[0])
+                content = json.dumps(detail, ensure_ascii=False).encode()
+            except (ValueError, KeyError, OSError):
+                self.send_error(404)
+                return
+            mime = "application/json"
+        elif path == "/api/board":
             content = json.dumps({**Reader(self.server.workspace).board(), "review_enabled": True}, ensure_ascii=False).encode()
             mime = "application/json"
         elif path in ROUTES:

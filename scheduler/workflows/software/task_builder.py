@@ -64,7 +64,14 @@ class SoftwareTaskBuilder:
                 "constraints": snapshot.payload.get("constraints", []),
                 "build_output": snapshot.payload.get("product_shape", {}).get("build_output", "dist"),
             }
-            objective += "\nMaterialize the local build in build_output for delivery.\n" if node_payload["type"] == "implementation" else "\n"
+            if node_payload["type"] == "implementation":
+                objective += "\nMaterialize the local build in build_output for delivery.\n"
+            else:
+                objective += ("\nInspect only what is necessary for the bound acceptance criteria. "
+                              "Harness independently runs the bound acceptance rules after complete. "
+                              "Do not add unrequested tests or reports. When ready, immediately return "
+                              "complete with a concise, truthful summary; do not claim validation passed "
+                              "before Harness executes it. Preserve the build and criteria.")
 
         workspace = WorkspaceConfig(writeback="none") if node_id == "final_gate_node" else WorkspaceConfig()
         return Task(

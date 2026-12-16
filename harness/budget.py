@@ -35,7 +35,7 @@ class BudgetMeter:
         if attempt.tool_calls_used + next_tool_calls > task.budget.max_tool_calls:
             raise BudgetExceededError("tool_calls", "ToolCall budget exhausted")
         if attempt.model_tokens_used + additional_tokens > task.budget.max_model_tokens:
-            raise BudgetExceededError("model_tokens", "Model token budget exhausted")
+            raise BudgetExceededError("model_tokens", f"Model token budget exhausted (used {attempt.model_tokens_used}, next request requires up to {additional_tokens}, limit {task.budget.max_model_tokens})")
         if task.budget.max_cost is not None:
             if attempt.cost_used is None or additional_cost is None:
                 raise BudgetExceededError("cost_unknown", "Model cost is unknown while Task has a cost limit")

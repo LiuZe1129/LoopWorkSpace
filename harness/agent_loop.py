@@ -105,6 +105,8 @@ class AgentLoop:
             )
         token = cancellation or CancellationToken()
         messages, pending_decision = self._restore_state(resume_from)
+        last_test_call = None
+        repeated_test_calls = 0
         while True:
             try:
                 self._check_control(execution_id, token)
@@ -151,6 +153,15 @@ class AgentLoop:
                         pending_decision,
                     )
                     self._check_pause(execution_id)
+                if task.task_type == "software.node" and profile.agent_id == "test-agent" and pending_decision.get("action") == "tool_call":
+                    signature = json.dumps([pending_decision.get("tool_name"), pending_decision.get("arguments")], ensure_ascii=False, sort_keys=True)
+                    repeated_test_calls = repeated_test_calls + 1 if signature == last_test_call else 1
+                    last_test_call = signature
+                    if repeated_test_calls > 3:
+                        return AgentLoopOutcome(AgentLoopStatus.FAILED, error_code="repeated_test_operation",
+                                                error_message="Test agent repeated the same operation without completing; review the acceptance task")
+                else:
+                    last_test_call, repeated_test_calls = None, 0
                 outcome = self._handle_decision(
                     task,
                     profile,

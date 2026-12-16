@@ -41,7 +41,7 @@ def project(reader, folder, state, executions):
                and isinstance(row.get("evidence") or {}, dict)]
     return {"wait": wait, "reviews": history, "id": state["run_id"], "version": (state.get("bound_spec") or {}).get("version") or bundle["binding"]["workflow"]["version"],
             "title": metadata.get("title") or state["run_id"], "workflow": bundle["binding"]["workflow"],
-            "phases": phases, "nodes": nodes, "status": state["status"], "error": state.get("last_error"),
+            "phases": phases, "nodes": nodes, "edges": [{"source": e["source"], "target": e["target"]} for e in bundle["graph"].get("edges", [])], "status": state["status"], "error": state.get("last_error"),
             "downloadable": bool(deliveries), "deliveries": deliveries, "acceptance": acceptance,
             "evaluated": bool(acceptance), "packages": [],
             "events": reader.read(folder / "events.jsonl", events=True)}

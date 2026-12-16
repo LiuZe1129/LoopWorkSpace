@@ -6,6 +6,7 @@ import json
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -272,6 +273,21 @@ class HarnessStageFourTests(unittest.TestCase):
         self.assertEqual(outcome.status, AgentLoopStatus.BUDGET_EXHAUSTED)
         self.assertEqual(outcome.error_code, "rounds")
         self.assertEqual(provider.calls, 1)
+
+    def test_test_agent_repeated_operation_fails_without_accepting_task(self) -> None:
+        profile = build_agent_profile(agent_id="test-agent", version="1", prompt="test",
+                                      model="test-model", max_input_tokens=4000,
+                                      max_output_tokens=200, tools=("read_file",))
+        task = replace(self.make_task(profile), task_type="software.node")
+        lease, _, attempt = self.prepare(task)
+        decisions = [{"action": "tool_call", "tool_name": "read_file", "arguments": {"path": "missing"},
+                      "idempotency_key": f"read-{i}"} for i in range(4)]
+        provider = DecisionProvider(decisions)
+        outcome = self.make_loop(provider).run(task, profile, execution_id="exec-loop", attempt_id="attempt-1",
+                                               sandbox_id=attempt.sandbox_ref, lease=lease)
+        self.assertEqual(outcome.status, AgentLoopStatus.FAILED)
+        self.assertEqual(outcome.error_code, "repeated_test_operation")
+        self.assertEqual(self.controller.task_store.load_attempt("exec-loop", "attempt-1").tool_calls_used, 3)
 
     def test_token_usage_is_committed_before_budget_stop(self) -> None:
         """验证模型超额后记账，确保 Harness 不因停止执行而丢失已产生 Token。"""

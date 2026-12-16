@@ -26,7 +26,7 @@ const visibleTasks=()=>preview?[exampleTask]:data.tasks;
 const key = task => JSON.stringify([task.project,task.id]);
 const activeTask = () => visibleTasks().find(t => key(t) === selected);
 function options(t){
-  const runs = t.runs.map(r => ({key:"run/"+r.id, label:`v${r.version} · ${r.id}`, run:r}));
+  const runs = t.runs.map(r => ({key:"run/"+r.id, label:`v${r.version} · ${r.id}`, run:r, spec:t.versions.find(v=>v.snapshot_uri && v.snapshot_uri===r.snapshot_uri)}));
   for(const [i,v] of t.versions.entries()){
     if(v.version && t.runs.some(r => r.version === v.version)) continue;
     runs.push({key:"spec/"+i,label:v.version ? `v${v.version} · 尚无运行` : "草案 · 尚无运行", spec:v});
@@ -41,6 +41,31 @@ function list(){
   const shown=visibleTasks().filter(t=>[t.project,t.title,t.id].join(" ").toLowerCase().includes(q));
   el("count").textContent=visibleTasks().length;
   el("tasks").innerHTML=shown.map(t=>`<button class="task" data-task="${escape(key(t))}" aria-current="${key(t)===selected}"><strong>${escape(t.title)}</strong><span>${escape(t.project)} · ${escape(brief(t))}</span></button>`).join("") || empty(q?"没有匹配的任务":"尚无任务记录");
+}
+function workspaceOverview(){
+  const tasks=visibleTasks();
+  const groups=[["运行中",["RUNNING","PLANNING"]],["等待处理",["AWAITING_HUMAN","AWAITING_INPUT","WAITING_INPUT","AWAITING_SPEC_CHANGE","RETRY_WAIT","ESCALATED"]],["失败",["FAILED"]],["已完成",["DONE","SUCCEEDED"]]];
+  const cards=groups.map(([name,states])=>`<div class="summary-card"><strong>${tasks.filter(t=>states.includes(t.runs[0]?.status)).length}</strong><span>${name}</span></div>`).join("");
+  el("work").innerHTML=`<h1>工作区总览</h1><p class="meta">共 ${tasks.length} 个任务 · 每个任务按最新运行统计</p><div class="summary-grid">${cards}<div class="summary-card"><strong>${tasks.filter(t=>!t.runs.length || !groups.some(([,states])=>states.includes(t.runs[0]?.status))).length}</strong><span>其他 / 待执行</span></div></div><h2>全部任务</h2>${tasks.map(t=>`<button class="overview-task" data-task="${escape(key(t))}"><strong>${escape(t.title)}</strong><span>${escape(t.project)} · ${escape(brief(t))}</span></button>`).join("") || empty("当前工作区尚无任务。")}`;
+  el("inspector").innerHTML="<h2>工作区状态</h2><p>这里汇总工作区中的全部任务。选择任务后查看执行进度、当前活动和详情。</p>";
+}
+function currentActivity(r){
+  if(!r) return `<section class="activity"><strong>当前状态</strong><p>尚未创建运行</p></section>`;
+  const running=["RUNNING","PLANNING"].includes(r.status);
+  const current=running ? r.nodes.filter(n=>n.status==="current") : [];
+  return `<section class="activity"><strong>${running?"当前正在做":"当前状态"}</strong>${current.length?current.map(n=>`<button data-node="${escape(n.id)}">${escape(nodeName(n,r))} <small>${escape(n.work_package_id || n.id)}</small></button>`).join(""):`<p>${escape(labels[r.status] || r.status || "状态未知")}${r.error?" · "+escape(r.error):running?" · 暂无可确认的执行节点":""}</p>`}</section>`;
+}
+function graphView(r){
+  const nodes=r?.nodes || [], edges=(r?.edges || []).filter(e=>nodes.some(n=>n.id===e.source) && nodes.some(n=>n.id===e.target));
+  if(!nodes.length) return `<section><h2>任务执行图</h2>${empty("执行图尚未生成。")}</section>`;
+  const depth=new Map(nodes.map(n=>[n.id,0]));
+  for(let i=0;i<nodes.length-1;i++){let changed=false;for(const e of edges){const d=Math.min(nodes.length-1,depth.get(e.source)+1);if(d>depth.get(e.target)){depth.set(e.target,d);changed=true;}}if(!changed)break;}
+  const columns=new Map(), positions=new Map();
+  for(const n of nodes){const d=depth.get(n.id), row=columns.get(d) || 0;columns.set(d,row+1);positions.set(n.id,{x:20+d*250,y:20+row*82});}
+  const width=250*(Math.max(...depth.values())+1)+20, height=Math.max(...columns.values())*82+20;
+  const links=edges.map(e=>{const a=positions.get(e.source),b=positions.get(e.target);return `<path d="M ${a.x+210} ${a.y+27} C ${a.x+230} ${a.y+27}, ${b.x-20} ${b.y+27}, ${b.x} ${b.y+27}" marker-end="url(#arrow)"/>`;}).join("");
+  const boxes=nodes.map(n=>{const p=positions.get(n.id);return `<foreignObject x="${p.x}" y="${p.y}" width="210" height="60"><button xmlns="http://www.w3.org/1999/xhtml" class="graph-node ${tone(n.status)}" data-node="${escape(n.id)}" title="${escape(nodeName(n,r))}"><strong>${escape(nodeName(n,r))}</strong><small>${escape(labels[n.status] || n.status)} · ${escape(n.id)}</small></button></foreignObject>`;}).join("");
+  return `<section class="graph-section"><h2>任务执行图</h2><p class="meta">节点按依赖关系从左向右排列；点击节点查看详情。</p><div class="graph-scroll"><svg width="${width}" height="${height}" role="img" aria-label="任务执行图"><defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z"/></marker></defs><g class="graph-edges">${links}</g>${boxes}</svg></div>${!edges.length?empty("当前记录未提供节点依赖关系。"):""}</section>`;
 }
 function phase(n){
   if(Number.isInteger(n.phase_index)) return n.phase_index;
@@ -88,7 +113,7 @@ function phasePanel(run,view,rows,items){
   const grouped=new Set(view===2 ? run?.packages.map(p=>p.id) : []);
   const buttons=nodes.filter(n=>!grouped.has(n.work_package_id)).map(n=>
     `<button class="phase-node" data-node="${escape(n.id)}" aria-pressed="${n.id===nodeId}">${statusDot(n.status)}<span>${escape(nodeName(n,run))}</span></button>`).join("");
-  if(view===2 && !run?.workflow){
+  if(view===2 && (!run?.workflow || run?.workflow?.workflow_id==="software-delivery")){
     return `<section id="phase-panel" aria-label="实施测试">${packageMatrix(run,rows,items)}
       ${buttons?`<details class="record"><summary>其他实施节点</summary>${buttons}</details>`:""}</section>`;
   }
@@ -201,14 +226,14 @@ function packageMatrix(run,rows,items){
       const outcome=verification(a,status,tests);
       if(!verdicts.has(id)) verdicts.set(id,[]);
       verdicts.get(id).push(outcome.state);
-      return criterion(items,p.id,a,checks,status,outcome,tests);
+      return `<small class="code">${escape(a.id)}</small>`+criterion(items,p.id,a,checks,status,outcome,tests);
     });
     const button=itemButton(items,JSON.stringify(["package",p.id]),{
       heading:"工作包实现详情",id:p.id,title:p.implementation_focus || p.title || p.id,state,
       nodeIds:nodes.filter(n=>n.type!=="test" || !criteria.length).map(n=>n.id),
-      content:p.acceptance_criteria?.length?`<p>关联验收项 · ${escape(p.acceptance_criteria.join("、"))}</p>`:""
+      content:`<p>关联需求 · ${escape((p.requirements || []).join("、") || "待关联")}</p><p>关联验收项 · ${escape((p.acceptance_criteria || []).join("、") || "待关联")}</p>`
     });
-    return `<tr><td>${button}</td>
+    return `<tr><td><small class="code">${escape(p.id)}</small>${button}<small>需求 · ${escape((p.requirements || []).join("、") || "待关联")}</small></td>
       <td>${criteria.join("") || '<span class="status-line">'+statusDot("missing")+'<small>暂无关联验收项</small></span>'}</td></tr>`;
   });
   const unassigned=rows.filter(a=>!assigned.has(a.id));
@@ -219,6 +244,18 @@ function packageMatrix(run,rows,items){
     ${dotLegend()}
     ${lines.length?`<table class="pairs"><thead><tr><th>工作包实现</th><th>验收项验证</th></tr></thead><tbody>${lines.join("")}</tbody></table>`:empty(run?"执行计划尚未生成。":"创建运行后可查看工作包。")}
     ${unassigned.length?`<div class="unassigned"><h3>待关联的验收项</h3>${unassigned.map(a=>criterion(items,null,a,a.checks || [],a.status,standalone(a))).join("")}</div>`:""}</section>`;
+}
+function requirementProgress(r,spec,rows,items){
+  const requirements=spec?.requirements || [];
+  if(!requirements.length) return "";
+  return `<section class="requirement-progress"><h2>需求执行进度</h2>${requirements.map(req=>{
+    const packages=(r?.packages || []).filter(p=>(p.requirements || []).includes(req.id));
+    const nodes=(r?.nodes || []).filter(n=>packages.some(p=>p.id===n.work_package_id) || (n.requirements || []).includes(req.id));
+    const criteria=rows.filter(a=>(a.requirement_ids || []).includes(req.id));
+    const state=nodes.some(n=>n.status==="failed")?"failed":nodes.some(n=>n.status==="current")?"current":nodes.length && nodes.every(n=>n.status==="done")?"done":nodes.some(n=>n.status==="blocked")?"blocked":"pending";
+    const content=`<p>${escape(req.system_response || req.summary || "")}</p><h3>关联工作包</h3>${packages.map(p=>`<p>${escape(p.id)} · ${escape(p.implementation_focus || p.title || p.id)}</p>`).join("") || empty("执行计划尚未建立关联。") }<h3>执行节点 · ${nodes.filter(n=>n.status==="done").length}/${nodes.length} 完成</h3>${nodes.map(n=>`<p>${escape(nodeName(n,r))} · ${escape(labels[n.status] || n.status)}</p>`).join("") || empty("尚无关联执行节点。") }<h3>关联验收项</h3>${criteria.map(a=>`<p>${escape(a.id)} · ${escape(a.title)} · ${escape(labels[a.status] || a.status)}</p>`).join("") || empty("尚无关联验收项。")}`;
+    return `<div class="record"><small class="code">${escape(req.id)}</small>${itemButton(items,JSON.stringify(["requirement",req.id]),{heading:"需求执行详情",id:req.id,title:req.summary || req.system_response || req.id,state,nodeIds:nodes.map(n=>n.id),content})}<small>节点 ${nodes.filter(n=>n.status==="done").length}/${nodes.length} · 验收 ${criteria.filter(a=>a.status==="PASS").length}/${criteria.length}</small></div>`;
+  }).join("")}</section>`;
 }
 const eventActions = {
   run_created:"已创建本次运行", spec_bound:"已绑定规格", spec_rebound:"已切换规格版本",
@@ -275,6 +312,7 @@ function eventDescription(e,r){
   if(e.attempt_sequence!=null) notes.push("第 "+e.attempt_sequence+" 次尝试");
   if(e.tool_name) notes.push("工具："+e.tool_name);
   if(e.status) notes.push("结果："+stateText(e.status));
+  if(e.error_code) notes.push("原因："+e.error_code+(e.error_message?" · "+e.error_message:""));
   if(e.checks!=null) notes.push("检查 "+e.checks+" 项"+(e.failed_checks!=null?"，失败 "+e.failed_checks+" 项":""));
   if(e.path) notes.push("文件："+e.path);
   const reason=e.error || e.reason;
@@ -288,6 +326,94 @@ function events(rows,r){
     const {title,notes,type}=eventDescription(e,r);
     return `<div class="entry"><time title="${escape(e.timestamp)}">${time}</time><div><strong>${escape(title)}</strong>${notes.map(s=>`<p>${escape(s)}</p>`).join("")}<details><summary>事件标识</summary><small class="code">${escape([type,e.node_id,e.attempt_id].filter(Boolean).join(" · "))}</small></details></div></div>`;
   }).join("") : empty("尚无事件记录");
+}
+let detailCache=new Map(), detailLoading=new Set();
+const nodePurposes={
+  spec_binding_node:"将本次运行绑定到已发布的规格版本。",
+  planning_node:"把规格需求拆成工作包，建立需求与验收的对应关系。",
+  plan_gate_node:"检查计划是否覆盖规格以及是否具备执行条件。",
+  architecture_impact_node:"分析规格对现有工程架构的影响。",
+  architecture_gate_node:"检查架构分析是否满足后续设计的条件。",
+  design_spec_node:"形成实施所需的设计规格。", design_gate_node:"检查设计规格和需求覆盖。",
+  drg_compile_node:"根据执行计划生成和校验执行图。", implementation_drg_node:"确认工作包和实施图。",
+  final_gate_node:"对集成后的工程重新执行全部验收规则。", conformance_node:"核对需求与验收证据。",
+  delivery_review_node:"检查符合性结果，决定交付是否可以继续。",
+  deploy_node:"打包验收通过的构建产物并核对文件。", done_node:"确认交付证据并结束运行。"
+};
+function contentList(items){
+  return items.length?`<ul class="detail-list">${items.map(item=>`<li>${escape(item)}</li>`).join("")}</ul>`:empty("暂无记录");
+}
+function detailContent(detail){
+  if(detail.error) return `<p class="note failed">${escape(detail.error)}</p>`;
+  const node=detail.node || {}, task=detail.harness?.task || {}, payload=task.payload || {};
+  const pack=detail.package || {}, spec=detail.spec || {}, output=detail.output || {};
+  const result=detail.harness?.result || {};
+  const requirements=payload.requirements?.length?payload.requirements:
+    (spec.requirements || []).filter(r=>(pack.requirements || node.requirements || []).includes(r.id));
+  const acceptance=payload.acceptance?.length?payload.acceptance:
+    (spec.acceptance_criteria || []).filter(a=>(pack.acceptance_criteria || node.acceptance_criteria || []).includes(a.id));
+  const purpose=pack.implementation_focus || task.objective?.split("\n")[0] ||
+    nodePurposes[node.id] || (node.type==="test"?"验证工作包的验收条件。":node.label || "执行工作流节点。");
+  const inputs=[];
+  if(node.id==="planning_node") inputs.push(`已发布规格 · ${spec.intent?.summary || detail.context?.bound_spec?.spec_id || "当前规格"}`);
+  if(node.id==="planning_node") for(const r of spec.requirements || []) inputs.push(`${r.id} · ${r.summary || ""}`);
+  for(const r of requirements) inputs.push(`${r.id} · ${r.summary || r.system_response || ""}`);
+  for(const a of acceptance) inputs.push(`验收 ${a.id} · ${a.summary || a.scenario || ""}`);
+  for(const ref of detail.context?.dependency_refs || []) inputs.push(`前置产物 · ${ref.description || ref.type || ref.path}`);
+  const observations=(detail.harness?.messages || []).filter(m=>typeof m.content==="string" && m.content.startsWith("Tool Observation:\n")).map(m=>{
+    try{return JSON.parse(m.content.slice("Tool Observation:\n".length));}catch{return null;}
+  }).filter(Boolean);
+  const work=[];
+  if(detail.plan?.work_packages?.length) work.push(`生成 ${detail.plan.work_packages.length} 个工作包，并建立需求与验收映射。`);
+  const counts={};
+  for(const o of observations){const key=(o.tool_name || "工具")+" · "+(o.status==="succeeded"?"成功":"未成功");counts[key]=(counts[key] || 0)+1;}
+  const names={read_file:"读取文件",write_file:"写入文件",shell_exec:"运行命令"};
+  for(const [key,count] of Object.entries(counts)){
+    const [name,status]=key.split(" · ");work.push(`${names[name] || name} ${count} 次，${status}。`);
+  }
+  const tasks=[];
+  for(const m of detail.harness?.messages || []){
+    if(m.role!=="assistant") continue;
+    try{
+      const d=JSON.parse(m.content), args=d.arguments || {};
+      const text=d.tool_name==="read_file"?`读取 ${args.path}`:d.tool_name==="write_file"?`编写 ${args.path}`:
+        d.tool_name==="shell_exec" && Array.isArray(args.argv)?`执行 ${args.argv.join(" ")}`:"";
+      if(text && !tasks.includes(text)) tasks.push(text);
+    }catch{}
+  }
+  work.push(...tasks.slice(0,8));
+  if(tasks.length>8) work.push(`另有 ${tasks.length-8} 项不同操作。`);
+  const change=result.changeset || {};
+  if(change.applied) work.push("已通过工作区变更检查并回写工程。");
+  const outputs=[];
+  const summary=result.summary || output.summary;
+  if(summary) outputs.push(summary);
+  if(result.error?.message && result.error.message!==summary) outputs.push(`失败原因 · ${result.error.message}`);
+  if(detail.plan?.work_packages?.length) for(const wp of detail.plan.work_packages) outputs.push(`${wp.id} · ${wp.implementation_focus || wp.title || ""}`);
+  const checks=result.validation?.checks || [];
+  if(checks.length) outputs.push(`验收检查 ${checks.length} 项，通过 ${checks.filter(c=>c.passed).length} 项。`);
+  else if(result.status && result.status!=="succeeded") outputs.push("本次未产生验收检查结果。");
+  for(const [field,label] of [["created","新增"],["modified","修改"],["deleted","删除"]])
+    for(const path of change[field] || []) outputs.push(`${label} · ${path}`);
+  if(!outputs.length && output.status) outputs.push(`节点结果 · ${output.status}`);
+  const rules=task.acceptance || [];
+  const messages=detail.harness?.messages || [];
+  const agentChecks=[];
+  for(let i=1;i<messages.length;i++){
+    try{
+      const decision=JSON.parse(messages[i-1].content), observation=JSON.parse(messages[i].content.replace(/^Tool Observation:\n/,""));
+      if(messages[i].content.startsWith("Tool Observation:\n") && decision.tool_name==="shell_exec")
+        for(const rule of rules) if(JSON.stringify(decision.arguments?.argv)===JSON.stringify(rule.argv))
+          agentChecks.push(`${rule.id} · Agent 执行 · 退出码 ${observation.output?.exit_code ?? "未知"}`);
+    }catch{}
+  }
+  const formal=rules.map(rule=>{
+    const check=checks.find(c=>c.check_id===rule.id), evidence=check?.evidence || {};
+    return `<div class="record"><strong>${escape(rule.id)} · ${check?(check.passed?"正式验收通过":"正式验收失败"):"正式验收未完成"}</strong><p class="code">${escape((rule.argv || []).join(" "))}</p>${check?`<small>退出码 ${escape(evidence.exit_code ?? "未知")} · ${escape(check.message)} · ${escape(result.validation?.created_at || "时间未知")}</small>`:""}</div>`;
+  }).join("");
+  return `<section class="node-summary"><h3>节点目的</h3><p>${escape(purpose)}</p>
+    <h3>输入</h3>${contentList(inputs)}<h3>完成的工作</h3>${contentList(work)}
+    ${rules.length?`<h3>Agent 检查记录</h3>${contentList(agentChecks)}<h3>Harness 正式验收</h3>${formal}`:""}<h3>输出与结果</h3>${contentList(outputs)}</section>`;
 }
 function inspector(r,n,item){
   const pane=el("inspector");
@@ -307,20 +433,28 @@ function inspector(r,n,item){
     return;
   }
   const history=n.executions, ex=history.find(x=>x.execution_id===executionId) || history[0];
+  const detailKey=JSON.stringify([r.id,n.id,ex?.execution_id || ""]);
+  if(!preview && !detailCache.has(detailKey) && !detailLoading.has(detailKey)){
+    detailLoading.add(detailKey);
+    const params=new URLSearchParams({run:r.id,node:n.id});
+    if(ex) params.set("execution",ex.execution_id);
+    fetch("/api/node-detail?"+params).then(response=>{if(!response.ok) throw Error();return response.json();})
+      .then(value=>detailCache.set(detailKey,value)).catch(()=>detailCache.set(detailKey,{error:"读取节点详情失败"}))
+      .finally(()=>{detailLoading.delete(detailKey);const current=activeTask()?.runs.find(row=>"run/"+row.id===versionKey);if(current?.id===r.id && (nodeId===n.id || selectedItem)) render();});
+  }
   const a=n.artifact;
   const message=ex ? ex.result?.error_message || ex.last_error || ex.result?.summary : a?.error || a?.summary;
-  const refs=ex?.evidence || [];
   const checks=ex ? ex.checks : a?.checks;
   pane.innerHTML=`${itemHeader || `<h2>${ex?"Harness 执行详情":"节点详情"}</h2><button data-overview="run">返回运行详情</button><h3>${escape(nodeName(n,r))}</h3>`}<p class="code">节点编号 ${escape(n.id)}</p>${pill(n.lifecycle || n.status)}${n.attempt ? `<span class="meta">第 ${escape(n.attempt)} 次执行</span>` : ""}
     <p class="meta">执行者 ${escape(ex?.agent || n.agent || a?.agent || "尚未记录")}</p>
+    ${ex?.usage && Object.keys(ex.usage).length?`<p class="meta">模型轮次 ${escape(ex.usage.rounds ?? "—")} / ${escape(ex.budget?.max_rounds ?? "—")} · Token ${escape(ex.usage.model_tokens ?? "—")} / ${escape(ex.budget?.max_model_tokens ?? "—")} · 工具调用 ${escape(ex.usage.tool_calls ?? "—")} / ${escape(ex.budget?.max_tool_calls ?? "—")}</p>`:""}
+    ${ex?.events?.some(e=>e.tool_name)?`<p class="meta">最近操作 · ${escape(ex.events.filter(e=>e.tool_name).at(-1).tool_name)} · ${escape(stateText(ex.events.filter(e=>e.tool_name).at(-1).status || "未知"))}</p>`:""}
+    ${ex?.result?.failure_kind ? `<p class="meta">失败类型 ${escape(ex.result.failure_kind)}${ex.result.error_code ? ` · ${escape(ex.result.error_code)}` : ""}</p>` : ""}
     ${ex?`<label>执行记录 <select id="execution">${history.map(x=>`<option value="${escape(x.execution_id)}" ${x===ex?"selected":""}>${escape(x.execution_id)}</option>`).join("")}</select></label>
     <p class="meta">${escape(stateText(ex.status))} · ${ex.attempt_ids?.length || 0} 次尝试</p>`:empty("该节点尚无 Harness 执行记录。")}
     ${message?`<p class="note ${tone(n.status)}">${escape(message)}</p>`:""}
-    ${checks?.length?`<details class="record"><summary>查看测试报告 · ${checks.length} 项检查</summary>${checks.map(c=>`<div class="record">${pill(c.passed?"PASS":"FAIL")} ${escape(c.check_id || c.id)}<small>${escape(c.message || c.expect)}</small></div>`).join("")}</details>`:""}
-    ${a && (!ex || a.execution_id===ex.execution_id)?`<details class="record"><summary>查看节点结果</summary>${Object.entries(a).filter(([k])=>k!=="checks").map(([k,v])=>`<p class="code">${escape(k)} · ${escape(v)}</p>`).join("")}</details>`:""}
-    ${refs.length?`<h3>验证证据</h3>${refs.map(e=>`<p class="code">${escape(e.type)} · ${escape(e.path)}</p>`).join("")}`:""}
-    <h3>节点事件</h3>${events(r.events.filter(e=>e.node_id===n.id),r)}
-    ${ex?'<h3>Harness 执行时间线</h3>'+events(ex.events,r):""}`;
+    ${detailCache.has(detailKey)?detailContent(detailCache.get(detailKey)):empty(preview?"示例没有实际执行记录。":"正在读取节点详情…")}
+    ${checks?.length?`<h3>验收检查</h3>${checks.map(c=>`<div class="record">${pill(c.passed?"PASS":"FAIL")} ${escape(c.check_id || c.id)}<small>${escape(c.message || c.expect)}</small></div>`).join("")}`:""}`;
 }
 const lenses = [
   ["spec", "SPEC", "规格", "查看规格版本与验收目标"],
@@ -348,9 +482,31 @@ function pipeline(r, spec, rows){
     `<button data-lens="${id}" title="${description}" aria-pressed="${lens===id}"><small>${code}</small><strong>${title}</strong><span>${escape(metrics[i])}</span></button>`).join("")}</nav>`;
 }
 
+function snapshotPanel(spec){
+  const field=(label,value)=>value==null || value==="" ? "" : `<p><b>${label}</b>　${escape(value)}</p>`;
+  const bullets=(title,values)=>Array.isArray(values) && values.length
+    ? `<h3>${title}</h3><ul>${values.map(v=>`<li>${escape(typeof v==="object"?JSON.stringify(v):v)}</li>`).join("")}</ul>` : "";
+  const criteria=Array.isArray(spec.acceptance_criteria)?spec.acceptance_criteria:[];
+  const requirements=Array.isArray(spec.requirements)?spec.requirements:[];
+  return `<section class="snapshot"><h2>规格快照 · v${escape(spec.version)}</h2>
+    ${field("发布于",spec.published_at)}${field("目标",spec.intent?.goal || spec.intent?.summary)}
+    ${bullets("本版范围",spec.scope?.in)}${bullets("范围之外",spec.scope?.out)}
+    <h3>需求 · ${requirements.length}</h3>
+    ${requirements.map(r=>`<article class="record"><small class="code">${escape(r.id)} · ${escape(r.priority)}</small>
+      <strong>${escape(r.summary || r.id || r)}</strong>${field("触发条件",r.condition)}${field("预期行为",r.system_response)}
+      ${field("关联验收",criteria.filter(a=>(a.requirement_ids || [a.requirement_id]).includes(r.id)).map(a=>a.id).join("、"))}</article>`).join("")}
+    <h3>验收标准 · ${criteria.length}</h3>
+    ${criteria.map(a=>`<details class="record"><summary>${escape(a.id)} · ${escape(a.summary || a.scenario || a.id)}</summary>
+      ${bullets("前置条件",a.given)}${bullets("操作",a.when)}${bullets("预期结果",a.then)}
+      ${field("检查命令",a.check)}${field("期望",a.expect)}${bullets("所需证据",a.evidence_required)}</details>`).join("")}
+    ${bullets("约束",spec.constraints)}${bullets("依赖",spec.dependencies)}
+    <details class="record"><summary>查看完整快照 JSON</summary><pre>${escape(JSON.stringify(spec,null,2))}</pre></details></section>`;
+}
+
 function lensContent(r,opt,rows,view,now,items){
-  if(lens==="execution") return stages(r,now,view)+phasePanel(r,view,rows,items);
+  if(lens==="execution") return graphView(r)+requirementProgress(r,opt?.spec?.snapshot,rows,items)+stages(r,now,view)+phasePanel(r,view,rows,items);
   if(lens==="delivery") return "<h2>交付文件</h2>"+(deliveryLinks(r) || empty(r ? "当前运行尚无可下载的交付文件。" : "运行完成后，可在这里下载交付文件。"));
+  if(lens==="spec" && opt?.spec?.snapshot) return snapshotPanel(opt.spec.snapshot);
   const testing=lens==="tests";
   return `<h2>${testing?"验收结果":"规格与验收目标"}</h2>${rows.map(a=>
     `<article class="criterion-row"><small class="code">${escape(a.id)}</small><strong>${escape(a.title || a.id)}</strong>${testing?pill(a.status || "PENDING"):""}${testing?(a.evidence || []).map(path=>`<p class="code">${escape(path)}</p>`).join(""):""}</article>`).join("") || empty(testing?"尚无验收项记录。":"发布规格后，这里会列出验收目标。")}`;
@@ -400,13 +556,12 @@ el("review-form").onsubmit=async event=>{
 };
 function render(){
   el("preview").textContent=preview?"退出示例":"查看交互示例";
-  if(!activeTask()) selected=visibleTasks()[0]?key(visibleTasks()[0]):"";
   list();
   const t=activeTask();
-  if(!t){phaseNames=["规格绑定","规划设计","实施测试","验收交付"]; el("work").innerHTML="<h1>交付链路</h1>"+pipeline(null,null,[])+lensContent(null,null,[],openPhase ?? 0,-1,new Map()); el("inspector").innerHTML="<h2>工作区状态</h2>"+empty("当前工作区尚无任务。发布第一份 SPEC 后，运行进度会自动出现在这里。"); return;}
+  if(!t){workspaceOverview();return;}
   const opts=options(t), opt=opts.find(o=>o.key===versionKey) || opts[0];
   versionKey=opt.key;
-  const r=opt.run, rows=r?.acceptance || opt.spec?.acceptance || [];
+  const r=opt.run, rows=r?.acceptance?.length ? r.acceptance : (opt.spec?.acceptance || []);
   phaseNames=r?.phases?.length ? r.phases.map(p=>p.label) : ["规格绑定","规划设计","实施测试","验收交付"];
   const node=r?.nodes.find(n=>n.id===nodeId);
   const now=currentPhase(r);
@@ -414,7 +569,7 @@ function render(){
   const blocks=r?.nodes.filter(n=>["failed","blocked"].includes(n.status)) || [];
   const items=new Map();
   el("work").innerHTML=`<div class="code">${escape(t.project)} / ${escape(t.id)}</div><h1>${escape(r?.title || opt.spec?.title || t.title)}</h1>
-    <div class="controls">${pill(r?.status || (opt.spec?.version?"规格已发布":"草案"))}<select id="version" aria-label="规格版本与运行">${opts.map(o=>`<option value="${escape(o.key)}" ${o===opt?"selected":""}>${escape(o.label)}</option>`).join("")}</select></div>${pipeline(r,opt.spec,rows)}
+    <div class="controls">${pill(r?.status || (opt.spec?.version?"规格已发布":"草案"))}<select id="version" aria-label="规格版本与运行">${opts.map(o=>`<option value="${escape(o.key)}" ${o===opt?"selected":""}>${escape(o.label)}</option>`).join("")}</select></div>${currentActivity(r)}${pipeline(r,opt.spec,rows)}
     ${reviewPanel(r)}
     ${blocks.length ? `<div class="note failed"><strong>当前阻塞</strong><div>${escape(r.error || "")} ${blocks.map(nodeButton).join(" ")}</div></div>`:""}
     ${lensContent(r,opt,rows,view,now,items)}`;
@@ -425,6 +580,7 @@ document.addEventListener("click",e=>{
   const b=e.target.closest("button");
   if(!b)return;
   if(b.id==="preview"){preview=!preview;selected="";versionKey="";lens="execution";resetView();render();return;}
+  if(b.dataset.workspace){selected="";versionKey="";resetView();render();return;}
   if(b.dataset.lens){lens=b.dataset.lens;resetView();}
   else if(b.dataset.task){selected=b.dataset.task;versionKey="";resetView();}
   else if(b.dataset.phase!==undefined){
@@ -460,9 +616,12 @@ async function refresh(){
     const body=await response.text();
     if(body!==previous){
       data=JSON.parse(body);
+      detailCache.clear();
       el("mode").textContent=data.review_enabled?"交互模式":"只读模式";
       if(!previous){
-        const runId=new URLSearchParams(location.search).get("run");
+        const params=new URLSearchParams(location.search);
+        if(params.get("view")==="spec") lens="spec";
+        const runId=params.get("run");
         const task=data.tasks.find(t=>t.runs.some(r=>r.id===runId));
         if(task){selected=key(task);versionKey="run/"+runId;}
       }
