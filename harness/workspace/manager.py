@@ -54,6 +54,7 @@ class WorkspaceManager:
         snapshot_root.mkdir(parents=True, exist_ok=False)
         workspace_root.mkdir(parents=True, exist_ok=True)
         files = self._collect_files(source_root, task)
+        clean_caches = self._declared_cmake_caches(source_root) if task.version_set.get("clean_declared_cmake_cache") == "true" else set()
         total = sum(item.size_bytes for item in files)
         if total > self._max_source_bytes:
             raise WorkspacePreparationError(
@@ -66,7 +67,8 @@ class WorkspaceManager:
             snapshot.parent.mkdir(parents=True, exist_ok=True)
             workspace.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, snapshot)
-            shutil.copy2(snapshot, workspace)
+            if item.path not in clean_caches:
+                shutil.copy2(snapshot, workspace)
         workspace_hash = self._manifest_hash(files)
         snapshot_id = f"snapshot-{workspace_hash[:24]}"
         session = WorkspaceSession(
@@ -83,6 +85,30 @@ class WorkspaceManager:
         )
         _atomic_write_json(manifest_path, session.to_dict(self.root))
         return session
+
+    def _declared_cmake_caches(self, source_root: Path) -> set[str]:
+        """仅在隔离副本中省略项目显式声明的 CMake 缓存，保留完整源码基线。"""
+        config = source_root / "config" / "generated-files.json"
+        if not config.is_file():
+            return set()
+        try:
+            data = _read_json(config)
+        except (OSError, ValueError) as exc:
+            raise WorkspacePreparationError("Invalid generated-files configuration") from exc
+        generated, caches = data.get("paths", []), data.get("clean_before_execution", [])
+        if not isinstance(generated, list) or not isinstance(caches, list):
+            raise WorkspacePreparationError("Generated paths and cache paths must be lists")
+        allowed = set()
+        for entry in caches:
+            if not isinstance(entry, str) or "\\" in entry or not entry or any(x in {"", ".", ".."} for x in entry.split("/")):
+                raise WorkspacePreparationError("Invalid declared CMake cache path")
+            parts = entry.split("/")
+            if (parts[-1] != "CMakeCache.txt" or parts[0] in {"src", "specs", "config", ".loop", ".git"}
+                    or not any(isinstance(prefix, str) and prefix and entry.startswith(prefix.rstrip("/") + "/") for prefix in generated)):
+                raise WorkspacePreparationError("CMake cache must be inside a declared generated directory")
+            resolve_within(source_root, *parts)
+            allowed.add(entry)
+        return allowed
 
     def restore(self, execution_id: str) -> WorkspaceSession:
         """恢复快照会话，位于 Harness Worker 重启后重新连接 Sandbox 的流程环节。"""
@@ -134,6 +160,28 @@ class WorkspaceManager:
         )
         _atomic_write_json(resolve_within(execution_dir, "changeset.json"), changeset.to_dict())
         return changeset
+
+    def capture_verified(self, session: WorkspaceSession) -> str:
+        """保存验收后的隔离工作区，供交付时按内容哈希核验。"""
+        execution_dir = safe_child(self._executions_root, session.execution_id, "execution_id")
+        destination = resolve_within(execution_dir, "verified-workspace", "source")
+        manifest = resolve_within(execution_dir, "verified-workspace", "manifest.json")
+        if destination.exists() or manifest.exists():
+            raise WorkspacePreparationError("Verified workspace already exists")
+        files = self._collect_workspace_files(session)
+        destination.mkdir(parents=True)
+        for item in files:
+            src = resolve_within(session.workspace_root, *item.path.split("/"))
+            dst = resolve_within(destination, *item.path.split("/"))
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            if self._describe(dst, item.path).sha256 != item.sha256:
+                raise WorkspacePreparationError(f"Verified file changed during capture: {item.path}")
+        digest = self._manifest_hash(files)
+        snapshot_id = f"snapshot-{digest[:24]}"
+        _atomic_write_json(manifest, {"snapshot_id": snapshot_id, "base_snapshot": session.snapshot_id,
+                                      "files": [item.to_dict() for item in files]})
+        return snapshot_id
 
     def apply(self, session: WorkspaceSession, changeset: ChangeSet) -> ChangeSet:
         """冲突检查后回写本地工程，位于 Harness 验收成功到工程副作用提交的边界。"""

@@ -61,6 +61,7 @@ class ModelRequest:
     max_output_tokens: int
     temperature: float | None = None
     metadata: dict[str, str] = field(default_factory=dict)
+    json_object: bool = False
 
 
 @dataclass(frozen=True)
@@ -96,12 +97,14 @@ class ModelError(Exception):
         retryable: bool,
         usage: ModelUsage | None = None,
         attempts: int = 1,
+        finish_reason: str | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.retryable = retryable
         self.usage = usage or ModelUsage()
         self.attempts = attempts
+        self.finish_reason = finish_reason
 
 
 class ModelProvider(Protocol):

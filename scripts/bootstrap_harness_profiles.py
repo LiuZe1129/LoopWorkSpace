@@ -33,6 +33,13 @@ read_file 接收 path，write_file 接收 path 和 content，shell_exec 接收 a
 """
 
 
+CLIENT_ROLE = """# ClientDevAgent
+
+实现 Task 中声明的 Qt 桌面客户端需求。以 Task 和已发布规格为准选择 Qt 版本、
+构建工具、目标平台和验收方式。先检查现有工程及输入材料，再按需要编写、
+构建和验证。报告实际观察到的结果与尚未验证的事项。
+"""
+
 TEST_ROLE = """# TestAgent
 验证当前 Task 绑定的验收项，不扩展未要求的覆盖率、负向场景或报告。
 Harness 会在你提交 complete 后独立执行所有绑定验收规则并记录结果。
@@ -56,7 +63,7 @@ def bootstrap(root: Path, *, model: str, version: str) -> Path:
         bindings = _read_json(bindings_path) if bindings_path.is_file() else {}
         for role, tools in ROLE_TOOLS.items():
             source = Path("agents") / f"{role}.md"
-            role_prompt = TEST_ROLE if role == "test-agent" else GATE_ROLE if role == "gate-auto" else (root / source).read_text(encoding="utf-8")
+            role_prompt = CLIENT_ROLE if role == "client-dev" else TEST_ROLE if role == "test-agent" else GATE_ROLE if role == "gate-auto" else (root / source).read_text(encoding="utf-8")
             profile = build_agent_profile(
                 agent_id=role,
                 version=version,
@@ -65,7 +72,7 @@ def bootstrap(root: Path, *, model: str, version: str) -> Path:
                 max_input_tokens=24_000,
                 max_output_tokens=4_096,
                 tools=tools,
-                metadata={"source": source.as_posix()},
+                metadata={"source": "scripts/bootstrap_harness_profiles.py" if role == "client-dev" else source.as_posix()},
             )
             reference = profile.to_ref()
             try:
@@ -81,7 +88,7 @@ def bootstrap(root: Path, *, model: str, version: str) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path("."))
-    parser.add_argument("--model", default="gpt-6.1-terra")
+    parser.add_argument("--model", default="glm-5.3")
     parser.add_argument("--version", default="1.0.0")
     args = parser.parse_args()
     print(bootstrap(args.root, model=args.model, version=args.version))

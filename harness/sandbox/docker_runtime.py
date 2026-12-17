@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import threading
 import time
@@ -57,6 +59,8 @@ class BoundedCommandRunner:
         stdin: bytes | None = None,
         stop: threading.Event | None = None,
         env: dict[str, str] | None = None,
+        cwd: Path | None = None,
+        process_group: bool = False,
     ) -> CommandOutcome:
         """运行无 shell 子进程，位于 Harness Docker CLI 的安全执行环节。"""
         started = time.monotonic()
@@ -68,9 +72,11 @@ class BoundedCommandRunner:
                 stderr=subprocess.PIPE,
                 shell=False,
                 env=env,
+                cwd=cwd,
+                start_new_session=process_group,
             )
         except FileNotFoundError as exc:
-            raise InfrastructureUnavailableError("Docker CLI is unavailable") from exc
+            raise InfrastructureUnavailableError(f"Executable unavailable: {argv[0]}") from exc
         output = {"stdout": bytearray(), "stderr": bytearray()}
         total = 0
         lock = threading.Lock()
@@ -117,6 +123,11 @@ class BoundedCommandRunner:
                 process.kill()
                 break
             time.sleep(0.01)
+        if process_group:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         process.wait()
         writer.join(timeout=1)
         for reader in readers:

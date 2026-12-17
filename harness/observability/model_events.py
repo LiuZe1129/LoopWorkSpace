@@ -1,7 +1,7 @@
 """Agent-Harness 模型调用事件适配器。
 
 该模块位于 Model Gateway Recorder 与 EventStore 之间，将每次供应商尝试的版本、耗时、
-Token、费用和错误分类写入 Execution 时间线，且不持久化 Prompt、响应正文或凭据。
+Token、费用、结束原因和无正文的错误结构摘要写入 Execution 时间线，不持久化 Prompt、响应正文或凭据。
 """
 
 from __future__ import annotations

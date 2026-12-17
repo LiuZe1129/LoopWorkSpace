@@ -31,6 +31,7 @@ from .errors import AlreadyExistsError
 from .integration import AgentProfile
 from .inputs import load_materials, stage_materials
 from .persistence import ResultStore
+from .persistence.atomic import _read_json
 from .sandbox import SandboxArtifactManifest, SandboxManager
 from .validation import DeterministicValidator, ValidationCheck, ValidationReport
 from .workspace import ChangeSet, WorkspaceManager, WorkspaceSession
@@ -160,6 +161,8 @@ class HarnessTaskRunner:
                 if report.status == "passed" and workspace_session is not None:
                     try:
                         changeset = self._workspaces.create_changeset(workspace_session)
+                        if task.node_id == "final_gate_node" and task.source_ref and task.source_ref.kind == "graphflow":
+                            self._workspaces.capture_verified(workspace_session)
                         self._controller.event_store.append(
                             execution.execution_id,
                             "workspace.changeset_created",
@@ -350,6 +353,8 @@ class HarnessTaskRunner:
                 session = self._workspaces.restore(execution_id) if task.workspace.mode != "none" else None
                 if report.status == "passed" and session is not None:
                     changeset = self._workspaces.create_changeset(session)
+                    if task.node_id == "final_gate_node" and task.source_ref and task.source_ref.kind == "graphflow":
+                        self._workspaces.capture_verified(session)
                     if task.workspace.writeback == "auto_after_validation":
                         changeset = self._workspaces.apply(session, changeset)
                 validation_path = self._results.write_validation(execution_id, report.to_dict())
@@ -494,6 +499,8 @@ class HarnessTaskRunner:
             "Task completed and validated" if passed else outcome.error_message or "Task failed"
         ))
         failure_kind = None if passed else self._failure_kind(outcome, report)
+        verified_manifest = self.root / ".loop" / "harness" / "executions" / attempt.execution_id / "verified-workspace" / "manifest.json"
+        verified_snapshot = _read_json(verified_manifest).get("snapshot_id") if passed and verified_manifest.is_file() else None
         if failure_kind == "model" and task.execution.mode == "command":
             failure_kind = "execution"
         return TaskResult(
@@ -521,6 +528,7 @@ class HarnessTaskRunner:
                 "policy": task.version_set.get("policy", "mvp-policy-v1"),
                 "runtime": type(self._sandboxes).__name__,
                 "workspace_snapshot": "none" if changeset is None else changeset.snapshot_id,
+                **({"verified_snapshot": verified_snapshot} if verified_snapshot else {}),
                 "source_kind": task.source_ref.kind if task.source_ref else ("graphflow" if task.graph_run_id else "standalone"),
                 "source_ref": task.source_ref.ref if task.source_ref else (f"{task.graph_run_id}/{task.node_id}" if task.graph_run_id else task.task_id),
                 "execution_mode": task.execution.mode,
@@ -533,7 +541,8 @@ class HarnessTaskRunner:
             error_code=None if passed else outcome.error_code or "validation_failed",
             error_message=None if passed else outcome.error_message or "deterministic validation failed",
             failure_kind=failure_kind,
-            retryable=failure_kind in {"validation", "model", "budget", "timeout"},
+            retryable=(failure_kind in {"validation", "model", "timeout"}
+                       and outcome.error_code not in {"invalid_structured_output", "repeated_read_failure", "repeated_test_operation"}),
         )
 
     def _artifact_refs(

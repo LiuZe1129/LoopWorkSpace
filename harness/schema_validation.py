@@ -31,6 +31,13 @@ def validate_json_schema(value: Any, schema: dict[str, Any], path: str = "$") ->
             return [f"{path}: expected {expected_type}"]
     if "enum" in schema and value not in schema["enum"]:
         errors.append(f"{path}: value is not in enum")
+    for condition in schema.get("allOf", []):
+        if "if" in condition:
+            branch = "then" if not validate_json_schema(value, condition["if"], path) else "else"
+            if branch in condition:
+                errors.extend(validate_json_schema(value, condition[branch], path))
+        else:
+            errors.extend(validate_json_schema(value, condition, path))
     if isinstance(value, str):
         if "minLength" in schema and len(value) < int(schema["minLength"]):
             errors.append(f"{path}: string is shorter than minLength")
@@ -46,7 +53,10 @@ def validate_json_schema(value: Any, schema: dict[str, Any], path: str = "$") ->
             if child_schema is not None:
                 errors.extend(validate_json_schema(item, child_schema, f"{path}.{key}"))
             elif schema.get("additionalProperties") is False:
-                errors.append(f"{path}.{key}: additional property is not allowed")
+                if len(key) > 64 or any(char in key for char in "{}[]'\"\n\r"):
+                    errors.append(f"{path}: additional property is not allowed")
+                else:
+                    errors.append(f"{path}.{key}: additional property is not allowed")
     if isinstance(value, list):
         if "minItems" in schema and len(value) < int(schema["minItems"]):
             errors.append(f"{path}: array is shorter than minItems")

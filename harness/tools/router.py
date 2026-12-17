@@ -7,12 +7,14 @@
 from __future__ import annotations
 
 import hashlib
+import difflib
 from pathlib import PurePosixPath
+from dataclasses import replace
 from typing import Any
 from uuid import uuid4
 
 from harness.contracts import Task
-from harness.errors import HarnessError
+from harness.errors import HarnessError, LedgerConflictError
 from harness.integration import AgentProfile
 from harness.persistence import EventStore
 from harness.sandbox import SandboxManager
@@ -62,6 +64,7 @@ class ToolRouter:
         idempotency_key: str,
     ) -> ToolResult:
         """执行完整 Tool 管线，位于 Harness Agent 产生 ToolCall 后的唯一处理环节。"""
+        arguments = dict(arguments)
         call = ToolCall(
             call_id=f"call-{uuid4().hex}",
             execution_id=execution_id,
@@ -104,13 +107,44 @@ class ToolRouter:
             )
             self._record(call, result)
             return result
-        existing = self._ledger.inspect(call)
+        if tool_name in {"read_file", "write_file"}:
+            try:
+                relative = self._executor._safe_relative(str(arguments["path"]))
+                workspace = self._sandboxes.handle(sandbox_id).workspace.resolve()
+                target = workspace.joinpath(*PurePosixPath(relative).parts)
+                resolved = target.resolve()
+                resolved.relative_to(workspace)
+            except (ValueError, OSError, RuntimeError) as exc:
+                staged = [f".harness-inputs/{item.name}" for item in task.input_materials]
+                matches = difflib.get_close_matches(str(arguments["path"]), staged, n=1, cutoff=0.6)
+                hint = f"；可用的相近输入路径：{matches[0]}" if matches else ""
+                return self._deny(call, "invalid_path", f"无效的工作区路径：{exc}{hint}")
+            if tool_name == "read_file" and not resolved.is_file():
+                staged = [f".harness-inputs/{item.name}" for item in task.input_materials]
+                matches = difflib.get_close_matches(relative, staged, n=1, cutoff=0.6)
+                hint = f"；可用的相近输入路径：{matches[0]}" if matches else ""
+                return self._deny(call, "file_not_found", f"工作区文件不存在或不是普通文件：{relative}{hint}")
+            if tool_name == "write_file" and resolved.exists() and not resolved.is_file():
+                return self._deny(call, "invalid_path", f"写入目标不是普通文件：{relative}")
+            if tool_name == "write_file":
+                parent = resolved.parent
+                while not parent.exists() and parent != workspace:
+                    parent = parent.parent
+                if not parent.is_dir():
+                    return self._deny(call, "invalid_path", f"写入目标的父路径不是目录：{relative}")
+        try:
+            existing = self._ledger.inspect(call)
+        except LedgerConflictError:
+            return self._deny(call, "idempotency_key_conflict", "幂等键已用于不同操作，本次未执行；请使用新的幂等键")
         recovered = self._recover_completed_write(call, decision, sandbox_id, existing)
         if recovered is not None:
             self._ledger.complete(call, recovered)
             self._record(call, recovered, replayed=True)
             return recovered
-        record = self._ledger.begin(call, safe_to_replay=not definition.side_effecting)
+        try:
+            record = self._ledger.begin(call, safe_to_replay=not definition.side_effecting)
+        except LedgerConflictError:
+            return self._deny(call, "idempotency_key_conflict", "幂等键已用于不同操作，本次未执行；请使用新的幂等键")
         if record.status == LedgerStatus.COMPLETED and record.result is not None:
             self._record(call, record.result, replayed=True)
             return record.result
@@ -142,6 +176,11 @@ class ToolRouter:
             )
             self._record(call, result)
             return result
+        if tool_name == "read_file" and result.error_code == "file_not_found":
+            staged = [f".harness-inputs/{item.name}" for item in task.input_materials]
+            matches = difflib.get_close_matches(str(arguments["path"]), staged, n=1, cutoff=0.6)
+            if matches:
+                result = replace(result, error_message=f"{result.error_message}；可用的相近输入路径：{matches[0]}")
         self._ledger.complete(call, result)
         self._record(call, result)
         return result

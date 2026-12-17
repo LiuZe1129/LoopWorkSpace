@@ -112,6 +112,7 @@ class HarnessNodeHandler:
             "checks": result.validation.get("checks", []),
             "spec_hash": result.version_set.get("spec_hash"),
             "workspace_snapshot": result.version_set.get("workspace_snapshot"),
+            "verified_snapshot": result.version_set.get("verified_snapshot"),
             "workspace_changed": any(result.changeset.get(k) for k in ("created", "modified", "deleted")),
             "failure_kind": result.failure_kind,
             "retryable": result.retryable,

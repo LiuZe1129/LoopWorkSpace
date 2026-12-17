@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -55,7 +56,8 @@ class RuntimeConfig:
         return cls(
             sandbox_mode=settings.get("mode", "system"),
             windows_launcher=settings.get("windows_launcher", cls.windows_launcher),
-            windows_tools=settings.get("windows_tools", cls.windows_tools),            docker_image=os.environ.get("HARNESS_DOCKER_IMAGE", cls.docker_image),
+            windows_tools=settings.get("windows_tools", cls.windows_tools),
+            docker_image=os.environ.get("HARNESS_DOCKER_IMAGE", cls.docker_image),
             glm_endpoint=os.environ.get("HARNESS_GLM_ENDPOINT", cls.glm_endpoint),
             model_endpoint=os.environ.get("HARNESS_MODEL_ENDPOINT", cls.model_endpoint),
             allow_network=os.environ.get("HARNESS_ALLOW_NETWORK", "false").lower() == "true",
@@ -125,8 +127,15 @@ class RuntimeFactory:
 
     def _select_sandbox(self) -> SandboxRuntime:
         mode = self.config.sandbox_mode
+        if mode == "macos-local":
+            if sys.platform != "darwin":
+                raise ValueError("macos-local requires macOS")
+            from .sandbox.local_runtime import LocalWorkspaceRuntime
+            return LocalWorkspaceRuntime(self.root)
         if mode not in ("system", "docker", "docker-fallback"):
             raise ValueError(f"Unknown sandbox mode: {mode!r}")
+        if sys.platform == "darwin":
+            return DockerSandboxRuntime(self.root, allow_network=self.config.allow_network)
         if mode != "system":
             docker = DockerSandboxRuntime(self.root, allow_network=self.config.allow_network)
             if mode == "docker" or docker.is_available():
@@ -137,11 +146,28 @@ class RuntimeFactory:
     def _model_provider(self, family: str) -> ModelProvider:
         """创建正式模型出口，位于 RuntimeFactory 的凭据 fail-closed 边界。"""
         api_key = os.environ.get("CLM_API_KEY", "")
+        if family == "glm":
+            api_key = os.environ.get("GLM_API_KEY") or api_key
+            if not api_key:
+                api_key = self._glm_file_key()
+            return GlmChatAdapter(api_key, endpoint=self.config.glm_endpoint)
         if not api_key:
             raise RuntimeError("CLM_API_KEY is required for production Harness")
-        if family == "glm":
-            return GlmChatAdapter(api_key, endpoint=self.config.glm_endpoint)
         return OpenAIResponsesAdapter(api_key, endpoint=self.config.model_endpoint)
+
+    def _glm_file_key(self) -> str:
+        """读取用户目录中的智谱凭据，供 Harness 首次创建 GLM 适配器时使用。"""
+        path = Path.home() / ".config" / "loop-workspace" / "credentials.json"
+        try:
+            credentials = json.loads(path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            raise RuntimeError(f"Set GLM_API_KEY or CLM_API_KEY, or configure {path}") from None
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            raise RuntimeError(f"Cannot read credentials JSON: {path}") from None
+        key = credentials.get("GLM_API_KEY") if isinstance(credentials, dict) else None
+        if not isinstance(key, str) or not key.strip():
+            raise RuntimeError(f"Expected a non-empty GLM_API_KEY string in {path}")
+        return key.strip()
 
     def _profile_resolver(self) -> Callable[[str], AgentProfile]:
         """加载 GraphFlow Agent 名称绑定，位于节点身份到不可变 Profile 的解析环节。"""

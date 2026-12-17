@@ -51,14 +51,31 @@ class BasicToolExecutor:
             "target=(root/sys.argv[1]).resolve(); target.relative_to(root); "
             "sys.stdout.buffer.write(target.read_bytes())"
         )
+        argv = ("python", "-c", script, relative)
+        offset = call.arguments.get("offset")
+        limit = call.arguments.get("limit")
+        if offset is not None or limit is not None:
+            offset = 0 if offset is None else offset
+            limit = 8192 if limit is None else limit
+            if offset < 0 or limit < 1 or limit > definition.max_output_bytes:
+                raise ValueError("read_file offset or limit is out of range")
+            script = (
+                "import pathlib,sys; root=pathlib.Path.cwd().resolve(); "
+                "target=(root/sys.argv[1]).resolve(); target.relative_to(root); "
+                "f=target.open('rb'); f.seek(int(sys.argv[2])); "
+                "sys.stdout.buffer.write(f.read(int(sys.argv[3])))"
+            )
+            argv = ("python", "-c", script, relative, str(offset), str(limit))
         raw = self._sandboxes.execute(
             sandbox_id,
             SandboxExecRequest(
-                ("python", "-c", script, relative),
+                argv,
                 definition.timeout_seconds,
                 definition.max_output_bytes,
             ),
         )
+        if raw.exit_code not in (None, 0) and b"FileNotFoundError" in raw.stderr:
+            return self._failure(call, policy, "file_not_found", f"工作区文件不存在：{relative}；请检查完整路径")
         failure = self._process_failure(call, policy, raw)
         if failure is not None:
             return failure
@@ -71,6 +88,7 @@ class BasicToolExecutor:
                 "path": relative,
                 "content": raw.stdout.decode("utf-8", errors="replace"),
                 "sha256": hashlib.sha256(raw.stdout).hexdigest(),
+                **({"offset": offset, "limit": limit} if offset is not None else {}),
             },
             metadata={"duration_ms": raw.duration_ms, "bytes": len(raw.stdout)},
         )

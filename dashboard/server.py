@@ -37,6 +37,25 @@ def event_facts(event):
         for key in ("from", "to", "attempt_sequence", "tool_name", "status", "checks", "failed_checks", "error_code"):
             if isinstance(payload.get(key), (str, int)):
                 facts[key] = payload[key]
+        if event.get("event_type") == "model.call":
+            facts.update(pick(payload, "model", "duration_ms", "attempt", "request_id", "error_code", "finish_reason", "output_limit"))
+            usage = payload.get("usage")
+            if isinstance(usage, dict):
+                facts["usage"] = {key: usage[key] for key in ("input_tokens", "output_tokens", "total_tokens", "cost")
+                                  if isinstance(usage.get(key), (int, float)) and not isinstance(usage[key], bool)}
+            summary = payload.get("response_summary")
+            if isinstance(summary, dict):
+                safe = pick(summary, "kind", "chars", "line", "column", "position", "shape_truncated")
+                shape = summary.get("shape")
+                if isinstance(shape, str) and len(shape) <= 180 and set(shape) <= set('{}[],:"\\\n\r\t ·'):
+                    safe["shape"] = shape
+                if summary.get("parse_error") in {"Expecting value", "Expecting property name enclosed in double quotes", "Expecting ',' delimiter", "Expecting ':' delimiter", "Unterminated string starting at", "Extra data", "Invalid control character at"}:
+                    safe["parse_error"] = summary["parse_error"]
+                facts["response_summary"] = safe
+        if event.get("event_type") == "checkpoint.committed":
+            facts.update(pick(payload, "checkpoint_id", "stage"))
+        if event.get("event_type") == "tool.path_resolved":
+            facts.update(pick(payload, "original_path", "resolved_path"))
     return facts
 
 
@@ -169,6 +188,18 @@ class Reader:
                                  "result": self.read(execution_dir / "result.json"),
                                  "messages": (checkpoint.get("state") or {}).get("messages", []),
                                  "pending_decision": (checkpoint.get("state") or {}).get("pending_decision")}
+            model_calls = []
+            for event in self.read(execution_dir / "events.jsonl", events=True):
+                if event.get("event_type") == "model.call":
+                    model_calls.append(event)
+                elif (event.get("event_type") == "checkpoint.committed" and event.get("stage") == "model_response"
+                      and event.get("checkpoint_id") and model_calls and model_calls[-1].get("status") == "succeeded"):
+                    try:
+                        saved = self.read(safe_child(execution_dir / "checkpoints", event["checkpoint_id"], "checkpoint_id").with_suffix(".json"))
+                        model_calls[-1]["decision"] = (saved.get("state") or {}).get("pending_decision")
+                    except ValueError:
+                        pass
+            detail["harness"]["model_calls"] = model_calls
         # 记录中可能包含工具输出及已知凭据，统一脱敏后返回本机界面。
         safe = redact_value(detail)
         secrets = [os.environ.get(name, "") for name in ("GLM_API_KEY", "CLM_API_KEY")]

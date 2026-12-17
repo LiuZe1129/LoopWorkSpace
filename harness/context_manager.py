@@ -32,6 +32,7 @@ class ContextWindow:
     estimated_input_tokens: int
     dropped_messages: int
     context_hash: str
+    max_output_tokens: int | None = None
 
 
 class ContextManager:
@@ -53,7 +54,6 @@ class ContextManager:
             raise ValueError("model_tokens_used must not be negative")
         # 为本轮最大输出预留预算；重试和上一轮用量由 Attempt 累计后传入此处。
         remaining_task_tokens = task.budget.max_model_tokens - model_tokens_used
-        input_budget = min(profile.max_input_tokens, max(0, remaining_task_tokens - profile.max_output_tokens))
         task_payload = {
             "task_id": task.task_id,
             "objective": task.objective,
@@ -61,7 +61,8 @@ class ContextManager:
             "payload_version": task.payload_version,
             "payload": task.payload,
             "inputs": [{"name": x.name, "path": f".harness-inputs/{x.name}"} for x in task.input_materials],
-            "input_refs": list(task.input_refs),
+            "input_refs": [next((f".harness-inputs/{item.name}" for item in task.input_materials
+                                 if item.path == ref), ref) for ref in task.input_refs],
             "acceptance": list(task.acceptance),
             "permissions": task.permissions.to_dict(),
             "version_set": dict(task.version_set),
@@ -70,20 +71,28 @@ class ContextManager:
             ModelMessage("system", profile.prompt),
             ModelMessage(
                 "user",
-                "请仅根据以下 Task Contract 输出符合约定 Schema 的结果：\n"
+                "Task Contract：单个 JSON；tool_call 含 tool_name、arguments、idempotency_key；complete 含 result。read_file 可用 offset、limit 分段。\n"
                 + json.dumps(task_payload, ensure_ascii=False, sort_keys=True),
             ),
         )
         required_tokens = self._message_tokens(required)
+        # 临近任务上限时缩减本轮输出额度，为必要输入和近期观察留出空间。
+        minimum_output = min(profile.max_output_tokens, 512)
+        output_reserve = min(profile.max_output_tokens,
+                             max(minimum_output, (remaining_task_tokens - required_tokens) // 3))
+        input_budget = min(profile.max_input_tokens, max(0, remaining_task_tokens - output_reserve))
         if required_tokens > input_budget:
             raise ContextBudgetError(
                 f"required context exceeds available input budget: {required_tokens} > {input_budget}"
             )
-        optional = list(history + observations)
+        optional = self._compact_history(list(history + observations))
         dropped = 0
         while optional and self._message_tokens(required + tuple(optional)) > input_budget:
             optional.pop(0)
             dropped += 1
+            if optional and optional[0].content.startswith("Tool Observation:\n"):
+                optional.pop(0)
+                dropped += 1
         messages = required + tuple(optional)
         estimated = self._message_tokens(messages)
         serialized = json.dumps([item.to_dict() for item in messages], ensure_ascii=False, sort_keys=True)
@@ -92,6 +101,7 @@ class ContextManager:
             estimated_input_tokens=estimated,
             dropped_messages=dropped,
             context_hash=f"sha256:{hashlib.sha256(serialized.encode('utf-8')).hexdigest()}",
+            max_output_tokens=output_reserve,
         )
 
     def build_request(
@@ -106,7 +116,7 @@ class ContextManager:
             request_id=request_id,
             model=profile.model,
             messages=window.messages,
-            max_output_tokens=profile.max_output_tokens,
+            max_output_tokens=window.max_output_tokens or profile.max_output_tokens,
             temperature=profile.temperature,
             metadata={
                 "agent_id": profile.agent_id,
@@ -119,3 +129,63 @@ class ContextManager:
 
     def _message_tokens(self, messages: tuple[ModelMessage, ...]) -> int:
         return sum(estimate_tokens(message.role) + estimate_tokens(message.content) + 2 for message in messages)
+
+    def _compact_history(self, messages: list[ModelMessage]) -> list[ModelMessage]:
+        """压缩旧工具轮次，位于 Harness 构造模型上下文时的有界观察边界。"""
+        compacted = []
+        for message in messages:
+            prefix = "Tool Observation:\n"
+            if not message.content.startswith(prefix):
+                compacted.append(message)
+                continue
+            try:
+                observation = json.loads(message.content[len(prefix):])
+            except ValueError:
+                compacted.append(message)
+                continue
+            output = observation.get("output") if isinstance(observation, dict) else None
+            if isinstance(output, dict):
+                for key in ("content", "stdout", "stderr"):
+                    value = output.get(key)
+                    if isinstance(value, str) and len(value) > 3000:
+                        output[key] = value[:2000] + "\n[内容已截断，可用 read_file 的 offset 和 limit 按字节分段读取]\n" + value[-500:]
+            compacted.append(ModelMessage(message.role, prefix + json.dumps(observation, ensure_ascii=False)))
+        # 近期决策与观察以原有顺序保留；较早轮次只保留操作和结果，原始记录仍在检查点。
+        if len(compacted) <= 8:
+            return compacted
+        cutoff = len(compacted) - 6
+        if compacted[cutoff].content.startswith("Tool Observation:\n"):
+            cutoff -= 1
+        summary = []
+        expecting_observation = False
+        for message in compacted[:cutoff]:
+            try:
+                if message.role == "assistant" and not expecting_observation:
+                    decision = json.loads(message.content)
+                    if decision.get("action") != "tool_call":
+                        return compacted
+                    args = decision.get("arguments", {})
+                    argv = args.get("argv")
+                    summary.append({"tool": decision.get("tool_name"), "path": args.get("path"),
+                                    "argv": [str(item)[:160] for item in argv[:8]] if isinstance(argv, list) else None})
+                    expecting_observation = True
+                elif expecting_observation and message.content.startswith("Tool Observation:\n"):
+                    result = json.loads(message.content.split("\n", 1)[1])
+                    summary[-1]["status"] = result.get("status")
+                    summary[-1]["error"] = result.get("error_code")
+                    output = result.get("output") or {}
+                    if isinstance(output, dict):
+                        if "exit_code" in output:
+                            summary[-1]["exit_code"] = output["exit_code"]
+                        for field in ("stdout", "stderr"):
+                            text = output.get(field)
+                            if isinstance(text, str) and text:
+                                summary[-1][field + "_tail"] = text[-500:]
+                    expecting_observation = False
+                else:
+                    return compacted
+            except (ValueError, AttributeError, TypeError):
+                return compacted
+        if not summary or expecting_observation:
+            return compacted
+        return [ModelMessage("user", "Earlier tool operations: " + json.dumps(summary[-20:], ensure_ascii=False))] + compacted[cutoff:]

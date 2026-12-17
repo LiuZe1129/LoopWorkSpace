@@ -65,13 +65,20 @@ class SoftwareTaskBuilder:
                 "build_output": snapshot.payload.get("product_shape", {}).get("build_output", "dist"),
             }
             if node_payload["type"] == "implementation":
-                objective += "\nMaterialize the local build in build_output for delivery.\n"
+                objective += (
+                    "\nWork only on this Task's requirements and related acceptance criteria. "
+                    "Inspect only the files needed, then run the related acceptance checks directly. "
+                    "If they pass and the deliverable exists, immediately return complete with the "
+                    "actual check result. Otherwise implement the missing behavior, build the deliverable "
+                    "in build_output, and rerun the related checks. Other work packages have their own nodes."
+                )
             else:
                 objective += ("\nInspect only what is necessary for the bound acceptance criteria. "
                               "Harness independently runs the bound acceptance rules after complete. "
                               "Do not add unrequested tests or reports. When ready, immediately return "
                               "complete with a concise, truthful summary; do not claim validation passed "
                               "before Harness executes it. Preserve the build and criteria.")
+
 
         workspace = WorkspaceConfig(writeback="none") if node_id == "final_gate_node" else WorkspaceConfig()
         return Task(
@@ -94,6 +101,7 @@ class SoftwareTaskBuilder:
                 "spec_id": state.bound_spec.spec_id,
                 "spec_version": str(state.bound_spec.version),
                 "spec_hash": state.bound_spec.content_hash,
+                **({"clean_declared_cmake_cache": "true"} if node_payload.get("type") == "test" or node_id == "final_gate_node" else {}),
             },
         )
 

@@ -1,22 +1,5 @@
-<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>交付控制台 · Spec-Graphflow</title><link rel="stylesheet" href="/board.css"><script defer src="/board.js"></script></head>
-<body>
-<header><div class="brand"><span class="mark" aria-hidden="true">⑀</span>Spec-Graphflow</div><span class="page-title">交付控制台</span><span class="readonly" id="mode">连接中</span></header>
-<div id="notice" role="status" hidden></div>
-<main>
-  <aside class="tasks"><h2>交付任务 <small id="count"></small></h2>
-    <button class="workspace-button" data-workspace="true">工作区总览</button>
-    <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" aria-label="筛选任务" placeholder="筛选任务或项目"></label>
-    <nav aria-label="交付任务" id="tasks"></nav>
-    <button id="preview" type="button">查看交互示例</button>
-  </aside>
-  <section class="work" id="work" aria-label="运行进度"><p class="empty">正在读取工作区…</p></section>
-  <aside class="inspector" aria-label="执行详情" id="inspector"></aside>
-</main><footer><span><i></i> 本地工作区</span><span id="synced">读取中</span></footer>
-<dialog id="review-dialog" aria-labelledby="review-title"><form id="review-form">
-<h2 id="review-title">人工审核</h2><p id="review-context"></p>
-<label for="review-note">审核备注（可选）</label><textarea id="review-note" rows="3" maxlength="2000"></textarea>
-<div class="review-actions"><button type="button" id="dismiss-review">取消</button><button type="submit" id="submit-review">确认</button></div>
-</form></dialog><p id="review-feedback" role="status" hidden></p>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Spec Flow · 交付执行看板</title><link rel="stylesheet" href="/board.css"><script defer src="/board.js"></script></head><body>
+<header class="top"><div class="brand"><span class="brand-mark">◇</span> SPEC FLOW</div><span class="divider"></span><strong>交付执行看板</strong><span id="connection" class="connection">连接中</span><span class="top-spacer"></span><span id="sync" class="muted"></span><button id="overview" class="top-button">工作区总览</button></header>
+<div id="notice" role="status" hidden></div><main class="layout"><aside class="sidebar"><div class="side-title"><span>▤</span><strong>任务</strong><small id="count"></small></div><label class="search"><span>⌕</span><input id="search" type="search" placeholder="搜索任务或项目" aria-label="搜索任务"></label><nav id="tasks" aria-label="任务列表"></nav></aside><section id="work" class="workspace"><p class="empty">正在读取工作区…</p></section><aside id="model" class="model-panel"><p class="empty">选择任务后查看模型交互。</p></aside></main>
+<dialog id="review-dialog"><form id="review-form"><h2>人工审核</h2><p id="review-context"></p><label>审核备注<textarea id="review-note" rows="3" maxlength="2000"></textarea></label><div class="actions"><button type="button" id="review-cancel">取消</button><button type="submit" class="primary">确认</button></div></form></dialog><p id="feedback" role="status"></p>
 </body></html>

@@ -13,6 +13,50 @@ from ...runs import GraphRunStore, read_json, relative_to_root, write_json
 from ...specs import load_spec_snapshot
 
 
+def verified_workspace(root, gate):
+    """确认源码基线，只允许项目显式声明的生成路径发生变化。"""
+    execution = safe_child(root / ".loop" / "harness" / "executions", gate["execution_id"], "execution_id")
+    baseline = execution / "workspace-snapshot"
+    verified = execution / "verified-workspace"
+    before = read_json(baseline / "manifest.json")
+    if not gate.get("verified_snapshot"):
+        if gate.get("workspace_changed") or before.get("snapshot_id") != gate.get("workspace_snapshot"):
+            raise ValueError("Legacy acceptance workspace does not match its snapshot")
+        return baseline, before
+    after = read_json(verified / "manifest.json")
+    if (before.get("snapshot_id") != gate.get("workspace_snapshot") or
+        after.get("base_snapshot") != gate.get("workspace_snapshot") or
+        after.get("snapshot_id") != gate.get("verified_snapshot")):
+        raise ValueError("Verified workspace does not match acceptance evidence")
+    entries = after.get("files", [])
+    if not isinstance(entries, list) or any(not isinstance(f, dict) or not all(k in f for k in ("path", "sha256", "size_bytes")) for f in entries):
+        raise ValueError("Invalid verified workspace manifest")
+    encoded = "\n".join(f"{f['path']}\0{f['sha256']}\0{f['size_bytes']}" for f in entries)
+    if after["snapshot_id"] != "snapshot-" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:24]:
+        raise ValueError("Verified workspace manifest integrity failure")
+    config = baseline / "source" / "config" / "generated-files.json"
+    declared = read_json(config).get("paths", []) if config.is_file() else []
+    if not isinstance(declared, list):
+        raise ValueError("Generated paths must be a list")
+    allowed = []
+    for item in declared:
+        if not isinstance(item, str) or not item or "\\" in item:
+            raise ValueError("Invalid generated path")
+        parts = item.split("/")
+        if any(p in ("", ".", "..") for p in parts) or parts[0] in {"src", "specs", "config", ".loop", ".git"} or item.endswith((".pro", ".pri", ".py", ".h", ".hpp", ".c", ".cc", ".cpp")):
+            raise ValueError("Generated paths cannot include source or configuration")
+        allowed.append(item)
+    def files(manifest):
+        return {f["path"]: f["sha256"] for f in manifest.get("files", [])}
+    old, new = files(before), files(after)
+    changed = {p for p in old.keys() | new.keys() if old.get(p) != new.get(p)}
+    if any(p in old and p.endswith((".pro", ".pri", ".py", ".h", ".hpp", ".c", ".cc", ".cpp")) for p in changed):
+        raise ValueError("Existing source file changed during final acceptance")
+    if any(not any(p == entry or p.startswith(entry + "/") for entry in allowed) for p in changed):
+        raise ValueError("Source or undeclared file changed during final acceptance")
+    return verified, after
+
+
 def build_directory(root, snapshot):
     name = snapshot.payload.get("product_shape", {}).get("build_output", "dist")
     if not isinstance(name, str) or not name or Path(name).is_absolute():
@@ -131,9 +175,13 @@ class DeliveryHandlers:
         gate = read_json(self.root / result.artifacts[0]["path"])
         checks = gate.get("checks", [])
         passed = {c["check_id"] for c in checks if c.get("type") == "command" and c.get("passed") is True}
-        if (gate.get("spec_hash") != state.bound_spec.content_hash or gate.get("workspace_changed")
+        if (gate.get("spec_hash") != state.bound_spec.content_hash
                 or gate.get("validation_status") != "passed" or passed != {r["id"] for r in rules}):
             return NodeExecutionResult("failed", "Final evidence does not cover the bound snapshot")
+        try:
+            verified_workspace(self.root, gate)
+        except (ValueError, OSError, KeyError) as exc:
+            return NodeExecutionResult("failed", str(exc))
         return result
 
     def review(self, run_id, graph, state, node):
@@ -147,10 +195,8 @@ class DeliveryHandlers:
     def delivery(self, run_id, graph, state, node):
         gate = read_json(self.store.run_dir(run_id) / "artifacts" / "final_gate_node.json")
         executions = self.root / ".loop" / "harness" / "executions"
-        baseline = safe_child(executions, gate["execution_id"], "execution_id") / "workspace-snapshot"
-        manifest = read_json(baseline / "manifest.json")
-        if (gate["spec_hash"] != state.bound_spec.content_hash or
-                manifest["snapshot_id"] != gate["workspace_snapshot"]):
+        baseline, manifest = verified_workspace(self.root, gate)
+        if gate["spec_hash"] != state.bound_spec.content_hash:
             raise ValueError("Build snapshot does not match final acceptance evidence")
         directory = build_directory(baseline / "source", self.snapshot(state))
         artifacts = self.store.run_dir(run_id) / "artifacts"

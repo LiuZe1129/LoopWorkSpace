@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from .budget import BudgetMeter
 from .cancellation import CancellationToken
-from .context_manager import ContextManager
+from .context_manager import ContextManager, estimate_tokens
 from .contracts import Task
 from .controller import HarnessController
 from .errors import (
@@ -26,6 +26,7 @@ from .errors import (
 )
 from .integration import AgentProfile
 from .models import ModelError, ModelGateway, ModelMessage
+from .observability import ModelEventRecorder
 from .persistence import Checkpoint, ExecutionLease
 from .tools import ToolRouter, ToolStatus
 
@@ -41,6 +42,12 @@ AGENT_DECISION_SCHEMA: dict[str, Any] = {
         "result": {"type": "object"},
     },
     "additionalProperties": False,
+    "allOf": [
+        {"if": {"properties": {"action": {"enum": ["tool_call"]}}, "required": ["action"]},
+         "then": {"required": ["tool_name", "arguments", "idempotency_key"]}},
+        {"if": {"properties": {"action": {"enum": ["complete"]}}, "required": ["action"]},
+         "then": {"required": ["result"]}},
+    ],
 }
 
 
@@ -124,17 +131,27 @@ class AgentLoop:
                         profile,
                         request_id=f"model-{uuid4().hex}",
                     )
+                    def before_model_call(model_request, number):
+                        self._check_control(execution_id, token)
+                        current = self._controller.task_store.load_attempt(execution_id, attempt_id)
+                        estimate = sum(estimate_tokens(message.role) + estimate_tokens(message.content) + 2
+                                       for message in model_request.messages)
+                        self._budget.check(task, current, next_rounds=int(number == 1),
+                                           additional_tokens=estimate + model_request.max_output_tokens)
+
+                    def record_model_call(record, usage, number):
+                        self._controller.record_model_usage(execution_id, attempt_id, lease, usage,
+                                                            count_round=number == 1)
+                        ModelEventRecorder(self._controller.event_store, execution_id, attempt_id)(record)
+
                     model_result = self._models.invoke(
                         request,
                         output_schema=AGENT_DECISION_SCHEMA,
                         cancellation=token,
+                        before_attempt=before_model_call,
+                        on_attempt=record_model_call,
                     )
-                    attempt = self._controller.record_model_usage(
-                        execution_id,
-                        attempt_id,
-                        lease,
-                        model_result.total_usage,
-                    )
+                    attempt = self._controller.task_store.load_attempt(execution_id, attempt_id)
                     self._budget.check(task, attempt)
                     self._check_cancel(execution_id, token)
                     pending_decision = dict(model_result.structured_output)
@@ -175,6 +192,11 @@ class AgentLoop:
                 )
                 if outcome is not None:
                     return outcome
+                if pending_decision.get("tool_name") == "read_file":
+                    failures = self._repeated_read_failures(messages)
+                    if failures >= 3:
+                        return AgentLoopOutcome(AgentLoopStatus.FAILED, error_code="repeated_read_failure",
+                            error_message=f"同一文件读取连续失败 {failures} 次，已停止重复调用；请检查路径和最近工具反馈")
                 pending_decision = None
             except CancellationRequestedError as exc:
                 return AgentLoopOutcome(AgentLoopStatus.CANCELLED, error_code="cancelled", error_message=str(exc))
@@ -194,13 +216,6 @@ class AgentLoop:
                     error_message=str(exc),
                 )
             except ModelError as exc:
-                # 失败和 Schema 重试同样产生真实用量，必须在退出 Loop 前归属当前 Attempt。
-                self._controller.record_model_usage(
-                    execution_id,
-                    attempt_id,
-                    lease,
-                    exc.usage,
-                )
                 return AgentLoopOutcome(
                     AgentLoopStatus.FAILED,
                     error_code=exc.code,
@@ -212,6 +227,27 @@ class AgentLoop:
                     error_code=type(exc).__name__,
                     error_message=str(exc),
                 )
+
+    @staticmethod
+    def _repeated_read_failures(messages: list[ModelMessage]) -> int:
+        """按已持久化的决策和工具反馈统计连续失败，恢复后仍生效。"""
+        count, previous = 0, None
+        for index in range(len(messages) - 1, 0, -2):
+            observation, decision = messages[index], messages[index - 1]
+            if observation.role != "user" or decision.role != "assistant" or not observation.content.startswith("Tool Observation:\n"):
+                break
+            try:
+                action = json.loads(decision.content)
+                result = json.loads(observation.content.split("\n", 1)[1])
+            except (ValueError, TypeError, AttributeError):
+                break
+            if action.get("tool_name") != "read_file" or result.get("status") not in {"failed", "denied"}:
+                break
+            signature = json.dumps(action.get("arguments"), ensure_ascii=False, sort_keys=True)
+            if previous is not None and previous != signature:
+                break
+            previous, count = signature, count + 1
+        return count
 
     def _handle_decision(
         self,

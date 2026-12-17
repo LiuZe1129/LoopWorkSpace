@@ -441,3 +441,29 @@ class HarnessStageThreeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_read_file_supports_byte_ranges(tmp_path):
+    """验证 Harness 可以对截断的文件按字节继续读取。"""
+    import subprocess
+    import sys
+    from harness.sandbox.base import SandboxExecResult
+    from harness.tools.basic import BasicToolExecutor
+    from harness.tools.contracts import PolicyAction, PolicyDecision, ToolCall
+    from harness.tools.registry import build_mvp_registry
+
+    (tmp_path / "sample.txt").write_text("abcdefghij")
+
+    class LocalReader:
+        def execute(self, sandbox_id, request):
+            result = subprocess.run([sys.executable, *request.argv[1:]], cwd=tmp_path, capture_output=True)
+            return SandboxExecResult(result.returncode, result.stdout, result.stderr)
+
+    call = ToolCall("call", "execution", "attempt", "read_file",
+                    {"path": "sample.txt", "offset": 3, "limit": 4}, "key")
+    policy = PolicyDecision("policy", PolicyAction.ALLOW, "allowed", "test")
+    definition = build_mvp_registry().get("read_file")
+    result = BasicToolExecutor(LocalReader()).execute(call, definition, policy, "sandbox")
+    assert result.output["content"] == "defg"
+    assert result.output["offset"] == 3
+    assert result.output["limit"] == 4

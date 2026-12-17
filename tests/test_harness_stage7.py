@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+import json
+import shutil
+import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 from harness.agent_loop import AgentLoop
@@ -83,6 +87,28 @@ class HarnessStageSevenTests(unittest.TestCase):
             workspace=WorkspaceConfig(source_root=source_root),
             acceptance=({"type": "file_contains", "path": "result.txt", "text": "done"},),
         )
+
+    @unittest.skipUnless(shutil.which("cmake"), "CMake is required")
+    def test_declared_cmake_cache_is_not_carried_between_sandboxes(self) -> None:
+        (self.root / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.16)\nproject(CacheDemo LANGUAGES NONE)\n")
+        config = self.root / "config/generated-files.json"
+        config.parent.mkdir()
+        config.write_text(json.dumps({"paths": ["build"], "clean_before_execution": ["build/CMakeCache.txt"]}))
+        subprocess.run(["cmake", "-S", str(self.root), "-B", str(self.root / "build")], check=True, capture_output=True)
+        task = replace(self.task(self.profile()), version_set={"clean_declared_cmake_cache": "true"})
+        session = WorkspaceManager(self.root).prepare(task, "exec-cache", "attempt-cache", self.root / ".loop/workspace")
+        self.assertTrue((session.snapshot_root / "build/CMakeCache.txt").is_file())
+        self.assertFalse((session.workspace_root / "build/CMakeCache.txt").exists())
+        self.assertTrue((self.root / "build/CMakeCache.txt").is_file())
+        subprocess.run(["cmake", "-S", str(session.workspace_root), "-B", str(session.workspace_root / "build")], check=True, capture_output=True)
+
+    def test_cache_cleanup_rejects_source_or_undeclared_paths(self) -> None:
+        config = self.root / "config/generated-files.json"
+        config.parent.mkdir()
+        config.write_text(json.dumps({"paths": ["src"], "clean_before_execution": ["src/CMakeCache.txt"]}))
+        task = replace(self.task(self.profile()), version_set={"clean_declared_cmake_cache": "true"})
+        with self.assertRaises(WorkspacePreparationError):
+            WorkspaceManager(self.root).prepare(task, "exec-cache", "attempt-cache", self.root / ".loop/workspace")
 
     def test_validated_changes_are_written_back_with_changeset(self) -> None:
         """验证 Harness 只在验收通过后回写，并输出可审计 ChangeSet。"""

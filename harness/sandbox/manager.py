@@ -160,7 +160,7 @@ class SandboxManager:
     def destroy(self, sandbox_id: str) -> SandboxArtifactManifest:
         """收集 Artifact 后销毁容器，位于 Harness Attempt 进入终态的资源回收环节。"""
         execution_id, handle = self._require(sandbox_id)
-        if getattr(self._runtime, "backend", "") == "windows-appcontainer":
+        if getattr(self._runtime, "backend", "") in {"windows-appcontainer", "macos-local"}:
             self._runtime.cancel(handle)
         manifest = self._collect_manifest(execution_id, handle)
         attempts_dir = resolve_within(

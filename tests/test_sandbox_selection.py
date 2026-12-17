@@ -11,6 +11,7 @@ from harness.sandbox.windows_runtime import WindowsSandboxRuntime
 
 
 def test_select_runtime(tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.platform", "win32")
     config = tmp_path / "config"
     config.mkdir()
     assert isinstance(RuntimeFactory(tmp_path)._select_sandbox(), WindowsSandboxRuntime)
@@ -24,6 +25,16 @@ def test_select_runtime(tmp_path, monkeypatch):
     path.write_text('{"mode":"unknown"}')
     with pytest.raises(ValueError):
         RuntimeFactory(tmp_path)._select_sandbox()
+
+
+@pytest.mark.parametrize("mode", ["system", "docker", "docker-fallback"])
+def test_mac_uses_docker(tmp_path, monkeypatch, mode):
+    monkeypatch.setattr("sys.platform", "darwin")
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "sandbox.json").write_text('{"mode":"' + mode + '"}')
+    monkeypatch.setattr(DockerSandboxRuntime, "is_available", lambda self: False)
+    assert isinstance(RuntimeFactory(tmp_path)._select_sandbox(), DockerSandboxRuntime)
 
 
 @pytest.mark.skipif(os.environ.get("LOOP_WINDOWS_SMOKE") != "1", reason="requires Windows user profile")

@@ -290,6 +290,8 @@ class HarnessController:
         attempt_id: str,
         lease: ExecutionLease,
         usage: ModelUsage,
+        *,
+        count_round: bool = True,
     ) -> Attempt:
         """原子累计一轮模型用量，位于 Harness Model Gateway 返回后的预算提交环节。"""
         self._assert_lease(execution_id, lease)
@@ -301,7 +303,7 @@ class HarnessController:
         )
         changed = replace(
             current,
-            rounds_used=current.rounds_used + 1,
+            rounds_used=current.rounds_used + int(count_round),
             model_tokens_used=current.model_tokens_used + usage.total_tokens,
             cost_used=combined_cost,
         )

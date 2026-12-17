@@ -143,6 +143,26 @@ class HarnessStageTwoTests(unittest.TestCase):
         self.assertIn(task.objective, window.messages[1].content)
         self.assertLessEqual(window.estimated_input_tokens, profile.max_input_tokens)
 
+    def test_context_compacts_observations_as_complete_pairs(self) -> None:
+        """验证 Harness 保留近期决策与观察，压缩旧轮次且不更改原始检查点内容。"""
+        import json
+        profile = self.make_profile(max_input_tokens=6000)
+        from dataclasses import replace
+        task = replace(self.make_task(profile), budget=TaskBudget(max_model_tokens=10000))
+        history = []
+        for index in range(6):
+            history.append(ModelMessage("assistant", json.dumps({"action": "tool_call", "tool_name": "read_file",
+                "arguments": {"path": f"part{index}"}, "idempotency_key": str(index)})))
+            history.append(ModelMessage("user", "Tool Observation:\n" + json.dumps({
+                "status": "succeeded", "output": {"content": "X" * 9000}})))
+        original = history[-1].content
+        window = ContextManager().build(task, profile, history=tuple(history))
+        self.assertIn("Earlier tool operations", window.messages[2].content)
+        self.assertIn("part0", window.messages[2].content)
+        self.assertIn("内容已截断", window.messages[-1].content)
+        self.assertEqual(history[-1].content, original)
+        self.assertLess(window.estimated_input_tokens, 6000)
+
     def test_context_manager_rejects_required_context_over_budget(self) -> None:
         """验证基础上下文超限失败，确保 Harness 不通过裁掉 Task 或 Prompt 掩盖预算问题。"""
         profile = self.make_profile(max_input_tokens=5)
@@ -155,6 +175,18 @@ class HarnessStageTwoTests(unittest.TestCase):
         task = self.make_task(profile)
         with self.assertRaises(ContextBudgetError):
             ContextManager().build(task, profile, model_tokens_used=900)
+
+    def test_context_adapts_output_reservation_near_budget(self) -> None:
+        """验证 Harness 剩余额度不足默认输出上限时仍可为本轮分配合理额度。"""
+        from dataclasses import replace
+        profile = build_agent_profile(agent_id="backend-dev", version="adaptive", prompt="Complete task",
+            model="test-model", max_input_tokens=24000, max_output_tokens=4096)
+        task = replace(self.make_task(profile), budget=TaskBudget(max_model_tokens=100000))
+        window = ContextManager().build(task, profile, model_tokens_used=96127)
+        request = ContextManager().build_request(window, profile, request_id="adaptive")
+        self.assertGreaterEqual(request.max_output_tokens, 512)
+        self.assertLess(request.max_output_tokens, 4096)
+        self.assertLessEqual(window.estimated_input_tokens + request.max_output_tokens, 3873)
 
     def test_context_manager_rejects_wrong_profile(self) -> None:
         """验证 Task/Profile 引用一致性，确保 Harness 不会运行错误版本的 Agent。"""

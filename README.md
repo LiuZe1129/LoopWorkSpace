@@ -7,9 +7,10 @@ CLI 和 GraphFlow 从项目根目录的 `config/sandbox.json` 读取 `mode`。�
 
 | mode | 执行策略 |
 | --- | --- |
-| `system` | 默认使用 Windows AppContainer 和 Job Object。在不支持的系统上报告基础设施错误。 |
+| `system` | macOS 使用 Docker；Windows 使用 AppContainer 和 Job Object。 |
+| `macos-local` | 在受信项目的 Attempt 工作目录中以当前 macOS 用户权限启动本机命令，可使用 qmake 和图形会话。文件与网络访问遵循宿主账户权限。 |
 | `docker` | 固定使用 Docker，沿用现有镜像和资源配置。 |
-| `docker-fallback` | 装配运行时时探测 Docker Engine；探测失败选择 Windows 后端。镜像缺失、工具失败或执行超时均不会触发跨后端重跑。 |
+| `docker-fallback` | macOS 使用 Docker。Windows 装配运行时时探测 Docker Engine，探测失败选择 Windows 后端。镜像缺失、工具失败或执行超时均不会触发跨后端重跑。 |
 
 Windows x64 部署包需包含 `bin/loop-appcontainer.exe`。在部署根目录运行一次
 `python scripts/prepare_windows_sandbox_tools.py`，从本机标准 CPython 安装准备只读工具包。
@@ -60,8 +61,7 @@ flowchart TD
 
 ## Agent-Harness MVP
 
-Harness 正式入口固定使用版本化 AgentProfile、Model Gateway、Tool Policy 和 Docker
-Sandbox；Docker 不可用时生成 `infrastructure` 失败结果，不回退宿主 Shell。
+Harness 正式入口固定使用版本化 AgentProfile、Model Gateway、Tool Policy 和平台沙箱。使用 Docker 后端时，Docker 不可用会生成 `infrastructure` 失败结果，不回退宿主 Shell。
 任务源码默认使用本地现有工程的启动时快照，不要求固定 Git commit；只有确定性验收通过且
 源文件哈希未发生并发变化时，ChangeSet 才会原子回写本地工程。
 
@@ -72,19 +72,52 @@ python -B -m scripts.bootstrap_harness_profiles
 ```
 
 脚本为 `gate-auto`、`test-agent`、`client-dev`、`frontend-dev` 和 `backend-dev` 生成本地配置。
-默认使用 `gpt-6.1-terra`。更换模型或更新角色提示词时，用 `--model`（如需）和新的
-`--version` 生成新版本并更新这五个角色的默认绑定。正式执行还需要可用的 Docker 和
-通过本地环境注入的 `CLM_API_KEY`。
+默认使用 `glm-5.3`。更换模型或更新角色提示词时，用 `--model`（如需）和新的
+`--version` 生成新版本并更新这五个角色的默认绑定。正式执行还需要可用的沙箱和模型凭据。
 
-使用智谱 GLM 时，在启动执行器的环境中设置智谱密钥 `CLM_API_KEY`，并为角色绑定新的模型版本：
+使用智谱 GLM 时，执行器优先读取 `GLM_API_KEY`，也兼容已有的 `CLM_API_KEY`。其他模型继续读取 `CLM_API_KEY`。在项目根目录为角色绑定模型版本：
 
 ```powershell
-python -B -m scripts.bootstrap_harness_profiles --model glm-5.4 --version 1.1.0
+python -B -m scripts.bootstrap_harness_profiles --model glm-5.3 --version 1.4.0
 ```
 
 模型名以 `glm-` 开头时，执行器使用智谱 Chat Completions。默认请求地址为
 `https://open.bigmodel.cn/api/paas/v4/chat/completions`，可用 `HARNESS_GLM_ENDPOINT` 指定完整接口地址。
 其他模型沿用 Responses API 和 `HARNESS_MODEL_ENDPOINT`。
+
+### 在 macOS 上运行 GLM
+
+可以将智谱密钥保存在当前用户的 `~/.config/loop-workspace/credentials.json`。文件示例：
+
+```json
+{"GLM_API_KEY": "替换为你的智谱密钥"}
+```
+
+该文件使用明文 JSON，建议权限设为 `600`。GLM 按顺序使用首个非空配置：环境变量 `GLM_API_KEY`、环境变量 `CLM_API_KEY`、用户 JSON。更新后重新启动执行器。
+
+也可在启动执行器的 zsh 终端中输入密钥，输入时字符隐藏。导出的变量对该终端随后启动的 CLI 或看板生效。
+
+```zsh
+read -rs 'GLM_API_KEY?请输入智谱 API Key：'
+echo
+export GLM_API_KEY
+python3 -c 'import os; print("GLM_API_KEY 已设置" if os.getenv("GLM_API_KEY") else "GLM_API_KEY 为空")'
+```
+
+需要跨终端保留密钥时，可在“钥匙串访问”中创建密码项目，名称填 `LoopWorkSpace-GLM`，账户填终端 `whoami` 的输出。将以下一行加入 `~/.zshrc`，在新终端生效。
+
+```zsh
+export GLM_API_KEY="$(security find-generic-password -a "$(whoami)" -s LoopWorkSpace-GLM -w)"
+```
+
+启动 Docker Desktop 或其他提供 Docker CLI 和 Engine 的本地运行时，在项目根目录准备默认镜像并初始化角色。运行容器时 Harness 使用 `--pull never`，镜像须提前下载。GLM 请求由宿主机执行器发起，工具沙箱可继续使用默认断网配置。
+
+```zsh
+docker version
+docker pull python:3.12-alpine
+LOOP_RUN_DOCKER_SMOKE=1 python3 -B -m unittest discover -s tests -p 'test_harness_docker_smoke.py'
+python3 -B -m scripts.bootstrap_harness_profiles --model glm-5.3 --version 1.4.0
+```
 
 大华客户端新建运行时使用 [v3 SpecSnapshot](specs/dahua-client/published/dahua-client-mvp/v3/spec-snapshot.json)。
 人工登录验收 `ACC-INIT-002` 使用 `secret://dahua-test-device/login`。

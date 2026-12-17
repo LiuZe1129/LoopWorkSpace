@@ -117,6 +117,8 @@ class _JsonModelAdapter:
 
 
 class OpenAIResponsesAdapter(_JsonModelAdapter):
+    """在 Harness 模型网关与 OpenAI Responses 接口之间转换请求和响应。"""
+
     def __init__(self, api_key: str, *, endpoint: str = "https://api.openai.com/v1/responses", **options):
         super().__init__(api_key, endpoint=endpoint, **options)
 
@@ -179,12 +181,16 @@ class OpenAIResponsesAdapter(_JsonModelAdapter):
 
 
 class GlmChatAdapter(_JsonModelAdapter):
+    """在 Harness 模型网关与 智谱 Chat Completions 接口之间转换请求和响应。"""
+
     def _encode_request(self, request: ModelRequest) -> dict[str, Any]:
         payload = {
             "model": request.model,
             "messages": [message.to_dict() for message in request.messages],
             "max_tokens": request.max_output_tokens,
         }
+        if request.json_object:
+            payload["response_format"] = {"type": "json_object"}
         if request.temperature is not None:
             payload["temperature"] = request.temperature
         return payload
@@ -196,16 +202,18 @@ class GlmChatAdapter(_JsonModelAdapter):
         choice = choices[0]
         message = choice.get("message")
         text = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(text, str) or not text.strip():
-            raise ModelError("empty_model_output", "model response contains no output text", retryable=True)
         usage = payload.get("usage") or {}
         prompt = int(usage.get("prompt_tokens") or 0)
         completion = int(usage.get("completion_tokens") or 0)
+        if not isinstance(text, str) or not text.strip():
+            raise ModelError("empty_model_output", "model response contains no output text", retryable=True,
+                             usage=ModelUsage(prompt, completion, int(usage.get("total_tokens", prompt + completion))),
+                             finish_reason=str(choice.get("finish_reason") or "unknown"))
         return ModelResponse(
             response_id=str(payload.get("id", "")),
             model=str(payload.get("model", requested_model)),
             text=text,
-            finish_reason=str(choice.get("finish_reason") or "stop"),
+            finish_reason=str(choice.get("finish_reason") or "unknown"),
             usage=ModelUsage(prompt, completion, int(usage.get("total_tokens", prompt + completion))),
             provider_metadata={"provider": "glm"},
         )

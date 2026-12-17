@@ -14,7 +14,7 @@ from harness.agent_loop import AgentLoop, AgentLoopStatus
 from harness.budget import BudgetMeter
 from harness.cancellation import CancellationToken
 from harness.context_manager import ContextManager
-from harness.contracts import AttemptStatus, Task, TaskBudget, TaskExecutionStatus, TaskPermissions
+from harness.contracts import AttemptStatus, InputMaterial, Task, TaskBudget, TaskExecutionStatus, TaskPermissions
 from harness.controller import HarnessController
 from harness.integration import build_agent_profile
 from harness.models import ModelError, ModelGateway, ModelRequest, ModelResponse, ModelUsage
@@ -201,6 +201,79 @@ class HarnessStageFourTests(unittest.TestCase):
             budget_meter=BudgetMeter(),
         )
 
+    def test_invalid_decision_is_corrected_without_replaying_tools(self) -> None:
+        """验证 Harness 在同一 Attempt 内纠正缺字段决策并保留已执行的工具操作。"""
+        profile = self.make_profile()
+        task = self.make_task(profile)
+        lease, _, attempt = self.prepare(task)
+        provider = DecisionProvider([
+            {"action": "tool_call", "tool_name": "write_file",
+             "arguments": {"path": "result.txt", "content": "done"}, "idempotency_key": "write"},
+            {"action": "tool_call", "arguments": {"path": "result.txt"}},
+            {"action": "tool_call", "tool_name": "read_file",
+             "arguments": {"path": "result.txt"}, "idempotency_key": "read"},
+            {"action": "complete", "result": {"summary": "done"}},
+        ])
+        loop = self.make_loop(provider)
+        loop._models = ModelGateway(provider, max_attempts=2, sleeper=lambda _: None)
+        outcome = loop.run(task, profile, execution_id="exec-loop", attempt_id="attempt-1",
+                           sandbox_id=attempt.sandbox_ref, lease=lease)
+        self.assertEqual(outcome.status, AgentLoopStatus.COMPLETED)
+        self.assertEqual(provider.calls, 4)
+        feedback = provider.requests[2].messages[-1].content
+        self.assertIn("tool_name", feedback)
+        self.assertIn("idempotency_key", feedback)
+        saved = self.controller.task_store.load_attempt("exec-loop", "attempt-1")
+        self.assertEqual(saved.tool_calls_used, 2)
+        self.assertEqual(saved.model_tokens_used, 40)
+
+    def test_retry_checks_remaining_budget_before_provider_call(self) -> None:
+        """验证失败调用逐次记账后，Harness 在重试前检查剩余预算。"""
+        profile = self.make_profile()
+        task = self.make_task(profile, budget=TaskBudget(max_rounds=5, max_tool_calls=5, max_model_tokens=1500))
+        lease, _, attempt = self.prepare(task)
+        provider = DecisionProvider([{"action": "tool_call", "arguments": {}}], tokens_per_call=1400)
+        loop = self.make_loop(provider)
+        loop._models = ModelGateway(provider, max_attempts=3, sleeper=lambda _: None)
+        outcome = loop.run(task, profile, execution_id="exec-loop", attempt_id="attempt-1",
+                           sandbox_id=attempt.sandbox_ref, lease=lease)
+        self.assertEqual(outcome.status, AgentLoopStatus.BUDGET_EXHAUSTED)
+        self.assertEqual(provider.calls, 1)
+        saved = self.controller.task_store.load_attempt("exec-loop", "attempt-1")
+        self.assertEqual(saved.model_tokens_used, 1400)
+        events = self.controller.event_store.read("exec-loop")
+        self.assertEqual(sum(e.event_type == "model.call" for e in events), 1)
+
+    def test_conflicting_idempotency_key_can_be_corrected(self) -> None:
+        """验证重复键冲突只拒绝新操作，模型可改键继续完成同一 Attempt。"""
+        profile = self.make_profile()
+        task = self.make_task(profile)
+        lease, _, attempt = self.prepare(task)
+        provider = DecisionProvider([
+            {"action": "tool_call", "tool_name": "write_file",
+             "arguments": {"path": "a.txt", "content": "first"}, "idempotency_key": "same"},
+            {"action": "tool_call", "tool_name": "write_file",
+             "arguments": {"path": "b.txt", "content": "second"}, "idempotency_key": "same"},
+            {"action": "tool_call", "tool_name": "write_file",
+             "arguments": {"path": "b.txt", "content": "second"}, "idempotency_key": "new"},
+            {"action": "complete", "result": {"summary": "done"}},
+        ])
+        outcome = self.make_loop(provider).run(task, profile, execution_id="exec-loop",
+            attempt_id="attempt-1", sandbox_id=attempt.sandbox_ref, lease=lease)
+        self.assertEqual(outcome.status, AgentLoopStatus.COMPLETED)
+        observations = [m.content for m in provider.requests[2].messages if "idempotency_key_conflict" in m.content]
+        self.assertTrue(observations)
+        workspace = self.sandboxes.handle(attempt.sandbox_ref).workspace
+        self.assertEqual((workspace / "a.txt").read_text(), "first")
+        self.assertEqual((workspace / "b.txt").read_text(), "second")
+
+    def test_missing_completion_result_is_rejected(self) -> None:
+        """验证完成决策在模型网关处检查必需的 result 对象。"""
+        from harness.agent_loop import AGENT_DECISION_SCHEMA
+        from harness.schema_validation import validate_json_schema
+        errors = validate_json_schema({"action": "complete"}, AGENT_DECISION_SCHEMA)
+        self.assertTrue(any("result" in error for error in errors))
+
     def test_agent_completes_two_tool_calls_and_finalizes(self) -> None:
         """验证多轮主路径，确保 Harness 至少执行两次 ToolCall 后提出完成。"""
         profile = self.make_profile()
@@ -286,8 +359,98 @@ class HarnessStageFourTests(unittest.TestCase):
         outcome = self.make_loop(provider).run(task, profile, execution_id="exec-loop", attempt_id="attempt-1",
                                                sandbox_id=attempt.sandbox_ref, lease=lease)
         self.assertEqual(outcome.status, AgentLoopStatus.FAILED)
-        self.assertEqual(outcome.error_code, "repeated_test_operation")
+        self.assertEqual(outcome.error_code, "repeated_read_failure")
         self.assertEqual(self.controller.task_store.load_attempt("exec-loop", "attempt-1").tool_calls_used, 3)
+
+    def test_invalid_staged_path_provides_hint_and_agent_can_correct(self) -> None:
+        profile = build_agent_profile(agent_id="client-dev", version="1", prompt="test", model="test-model",
+                                      max_input_tokens=4000, max_output_tokens=200, tools=("read_file",))
+        task = replace(self.make_task(profile), task_type="software.node",
+                       input_materials=(InputMaterial("context.json", "source.json"),))
+        lease, _, attempt = self.prepare(task)
+        workspace = self.sandboxes.handle(attempt.sandbox_ref).workspace
+        (workspace / ".harness-inputs").mkdir()
+        (workspace / ".harness-inputs/context.json").write_text("context")
+        provider = DecisionProvider([
+            {"action": "tool_call", "tool_name": "read_file", "arguments": {"path": ".harness-inputs/context.jso."}, "idempotency_key": "wrong"},
+            {"action": "tool_call", "tool_name": "read_file", "arguments": {"path": ".harness-inputs/context.json"}, "idempotency_key": "correct"},
+            {"action": "complete", "result": {"summary": "done"}},
+        ])
+        outcome = self.make_loop(provider).run(task, profile, execution_id="exec-loop", attempt_id="attempt-1",
+                                               sandbox_id=attempt.sandbox_ref, lease=lease)
+        self.assertEqual(outcome.status, AgentLoopStatus.COMPLETED)
+        feedback = provider.requests[1].messages[-1].content
+        self.assertIn("invalid_path", feedback)
+        self.assertIn(".harness-inputs/context.json", feedback)
+        self.assertEqual(self.controller.task_store.load_attempt("exec-loop", "attempt-1").tool_calls_used, 2)
+
+    def test_invalid_suffix_is_rejected_without_silent_rewrite(self) -> None:
+        profile = build_agent_profile(agent_id="client-dev", version="1", prompt="test", model="test-model",
+                                      max_input_tokens=4000, max_output_tokens=200, tools=("read_file",))
+        task = replace(self.make_task(profile), task_type="software.node",
+                       input_materials=(InputMaterial("context.json", "source.json"),))
+        lease, _, attempt = self.prepare(task)
+        workspace = self.sandboxes.handle(attempt.sandbox_ref).workspace
+        (workspace / ".harness-inputs").mkdir()
+        (workspace / ".harness-inputs/context.json").write_text("context")
+        provider = DecisionProvider([
+            {"action": "tool_call", "tool_name": "read_file", "arguments": {"path": ".harness-inputs/context."}, "idempotency_key": "read"},
+            {"action": "complete", "result": {"summary": "done"}},
+        ])
+        outcome = self.make_loop(provider).run(task, profile, execution_id="exec-loop", attempt_id="attempt-1",
+                                               sandbox_id=attempt.sandbox_ref, lease=lease)
+        self.assertEqual(outcome.status, AgentLoopStatus.COMPLETED)
+        self.assertIn('context.json', provider.requests[1].messages[-1].content)
+        self.assertIn('invalid_path', provider.requests[1].messages[-1].content)
+        events = self.controller.event_store.read("exec-loop")
+        self.assertFalse(any(e.event_type == "tool.path_resolved" for e in events))
+
+    def test_missing_read_is_rejected_before_sandbox_execution(self) -> None:
+        profile = self.make_profile()
+        task = self.make_task(profile)
+        lease, _, attempt = self.prepare(task)
+        provider = DecisionProvider([
+            {"action": "tool_call", "tool_name": "read_file", "arguments": {"path": "missing.json"}, "idempotency_key": "missing"},
+            {"action": "complete", "result": {"summary": "done"}},
+        ])
+        outcome = self.make_loop(provider).run(task, profile, execution_id="exec-loop", attempt_id="attempt-1",
+                                               sandbox_id=attempt.sandbox_ref, lease=lease)
+        self.assertEqual(outcome.status, AgentLoopStatus.COMPLETED)
+        self.assertIn("file_not_found", provider.requests[1].messages[-1].content)
+        ledger = self.root / ".loop/harness/executions/exec-loop/attempts/attempt-1/tool-ledger"
+        self.assertEqual(list(ledger.glob("*.json")), [])
+
+    def test_symlink_escape_is_rejected_and_nested_new_file_is_allowed(self) -> None:
+        profile = self.make_profile()
+        task = self.make_task(profile)
+        lease, _, attempt = self.prepare(task)
+        workspace = self.sandboxes.handle(attempt.sandbox_ref).workspace
+        outside = self.root / "outside.txt"
+        outside.write_text("private")
+        (workspace / "escape.txt").symlink_to(outside)
+        provider = DecisionProvider([
+            {"action": "tool_call", "tool_name": "read_file", "arguments": {"path": "escape.txt"}, "idempotency_key": "escape"},
+            {"action": "tool_call", "tool_name": "write_file", "arguments": {"path": "new/dir/result.txt", "content": "ok"}, "idempotency_key": "write"},
+            {"action": "complete", "result": {"summary": "done"}},
+        ])
+        outcome = self.make_loop(provider).run(task, profile, execution_id="exec-loop", attempt_id="attempt-1",
+                                               sandbox_id=attempt.sandbox_ref, lease=lease)
+        self.assertEqual(outcome.status, AgentLoopStatus.COMPLETED)
+        self.assertIn("invalid_path", provider.requests[1].messages[-1].content)
+        self.assertEqual((workspace / "new/dir/result.txt").read_text(), "ok")
+
+    def test_client_agent_stops_after_three_identical_failed_reads(self) -> None:
+        profile = build_agent_profile(agent_id="client-dev", version="1", prompt="test", model="test-model",
+                                      max_input_tokens=4000, max_output_tokens=200, tools=("read_file",))
+        task = replace(self.make_task(profile), task_type="software.node")
+        lease, _, attempt = self.prepare(task)
+        provider = DecisionProvider([{"action": "tool_call", "tool_name": "read_file",
+                                      "arguments": {"path": ".harness-inputs/context."},
+                                      "idempotency_key": f"read-{i}"} for i in range(4)])
+        outcome = self.make_loop(provider).run(task, profile, execution_id="exec-loop", attempt_id="attempt-1",
+                                               sandbox_id=attempt.sandbox_ref, lease=lease)
+        self.assertEqual(outcome.error_code, "repeated_read_failure")
+        self.assertEqual(provider.calls, 3)
 
     def test_token_usage_is_committed_before_budget_stop(self) -> None:
         """验证模型超额后记账，确保 Harness 不因停止执行而丢失已产生 Token。"""

@@ -64,7 +64,8 @@ def build_mvp_registry() -> ToolRegistry:
             input_schema={
                 "type": "object",
                 "required": ["path"],
-                "properties": {"path": {"type": "string", "minLength": 1, "maxLength": 512}},
+                "properties": {"path": {"type": "string", "minLength": 1, "maxLength": 512},
+                               "offset": {"type": "integer"}, "limit": {"type": "integer"}},
                 "additionalProperties": False,
             },
             risk=ToolRisk.LOW,
