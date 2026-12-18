@@ -1,0 +1,16 @@
+# 增量工作流输入模板；当前仅供填写和设计评审，尚无可执行入口读取此文件。
+project:
+  source_path: "请填写项目源码路径"
+  sdk_paths: [] # 请填写 SDK 文档或示例路径；不涉及时保留空列表
+  knowledge_paths: [] # 请填写项目知识库路径；没有时保留空列表
+  build_command: "请填写构建命令及执行目录"
+  baseline_version: "请填写源码版本或提供可记录工作区状态的方式"
+task:
+  requirement: "请填写功能背景、范围与期望现象"
+  constraints: "请填写禁止修改的范围、兼容性及其他约束"
+  manual_steps_before: "请填写改动前的具体操作步骤"
+  manual_steps_after: "请填写改动后的具体操作步骤"
+  baseline_log_name: "请填写改动前日志文件名"
+  candidate_log_name: "请填写改动后日志文件名"
+  expected_behavior: "请填写期望现象、日志特征及需要人工观察的结果"
+  temporary_debug_policy: "请说明临时诊断日志交付前移除或保留的要求"
